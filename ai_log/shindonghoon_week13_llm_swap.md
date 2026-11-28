@@ -372,27 +372,47 @@ backend.py와 app.py는 수정하지 않아도 동작해야 한다. 내부 구�
 
 | # | 증상 | 원인 | 해결 | 커밋 |
 |---|---|---|---|---|
-| 1 | 체크리스트 5번 "용량" 미충족 | 11주차 업로드 검증이 형식·필수 컬럼만 다룸 (Streamlit 기본 업로드 상한은 200MB) | 5MB·10만 행 상한 추가 | (해시) |
+| 1 | 체크리스트 5번 "용량" 미충족 | 11주차 업로드 검증이 형식·필수 컬럼만 다룸 (Streamlit 기본 업로드 상한은 200MB) | 5MB·10만 행 상한 추가 | `8f7a40a` (테스트 `d771377`) |
 
 ### 3-5. 커밋
 
 | 커밋 해시 | 메시지 | 내용 |
 |---|---|---|
-| (해시) | `docs: 13주차 3단계 보안 체크리스트 5~8 점검 프롬프트 기록` | 3-0, 3-1 |
-| (해시) | `feat: 업로드 CSV 용량 상한(5MB, 10만 행) 검증과 안내 추가` | backend.py, app.py |
-| (해시) | `test: 업로드 용량 초과 테스트 2개` | tests/test_upload_backend.py |
-| (해시) | `docs: 13주차 보안 감사 체크리스트(5~8번 근거) 추가` | security_checklist_week13.md |
+| `1a14fbe` | `docs: 13주차 3단계 보안 체크리스트 5~8 점검 프롬프트 기록` | 3-0, 3-1 |
+| `8f7a40a` | `feat: 업로드 CSV 용량 상한(5MB, 10만 행) 검증과 안내 추가` | backend.py, app.py |
+| `d771377` | `test: 업로드 용량 초과 테스트 2개` | tests/test_upload_backend.py |
+| `b1283e7` | `docs: 13주차 보안 감사 체크리스트(5~8번 근거) 추가` | security_checklist_week13.md |
+| `b67236b` | `docs: 13주차 보안 감사 체크리스트 수정` | security_checklist_week13.md (수정 내용을 한 줄로 적는다) |
 
 ### 3-6. 실행 로그
 
 ```text
-(pytest 24 passed 캡처, grep 결과 캡처, 용량 초과 CSV 업로드 화면 캡처)
+C1 pytest 24 passed: C1_pytest_24.png
+C2 eval/exec/subprocess/SQL 검색 결과 없음: C2_no_eval.png
+C3 용량 초과 업로드 안내: C3_upload_too_large.png
+   - 시연용 파일: samples/exports_too_large.csv (약 5.9MB, exports_normal.csv x80)
+   - 만드는 명령: python -c "import pandas as pd; df=pd.read_csv('samples/exports_normal.csv',dtype=str); pd.concat([df]*80).to_csv('samples/exports_too_large.csv',index=False)"
+   - 명령으로 다시 만들 수 있어 .gitignore(**/samples/exports_too_large.csv)로 커밋에서 제외함
 ```
 
 ---
 
-## 토큰 사용 메모 (토큰 리포트 담당자에게 전달)
+## 전체 커밋 로그 (feat/week13-llm-real-api)
 
-| 날짜 | 모델 | 호출 수 | input_tokens 합 | output_tokens 합 | 비고 |
-|---|---|---|---|---|---|
-| | | | | | |
+```text
+b67236b docs: 13주차 보안 감사 체크리스트 수정
+b1283e7 docs: 13주차 보안 감사 체크리스트(5~8번 근거) 추가
+d771377 test: 업로드 용량 초과 테스트 2개
+8f7a40a feat: 업로드 CSV 용량 상한(5MB, 10만 행) 검증과 안내 추가
+1a14fbe docs: 13주차 3단계 보안 체크리스트 5~8 점검 프롬프트 기록
+31b8423 docs: 13주차 2단계 방어 코드 결과·실패 방어 시연·토큰 사용량 기록
+1c703ee test: LLM 재시도·실패 분류·파싱 재요청 테스트 11개 (가짜 클라이언트, 네트워크 없음)
+dd214cd feat: 브리프 아래 LLM 실패 안내·재시도 버튼, 성공 시 모델·토큰 표시
+f52317e feat: run_forecast 결과에 LLM 호출 상태(llm) 전달, 터미널 실패 안내
+46ce936 feat: LLM 호출 재시도(지수 백오프)·실패 종류 분류·JSON 파싱 1회 재요청
+3f39fc4 docs: 13주차 2단계 방어 코드 현황과 프롬프트 기록
+e3da600 docs: 13주차 1단계 실제 API 교체 결과·오류·토큰 사용량 기록
+b5dce2d feat: LLM mock을 실제 Claude API로 교체 (USE_MOCK/LLM_MODEL 환경 변수, system/user 분리, 인젝션 방어 문구, usage 로그)
+820f1dd chore: .env.example 추가 (USE_MOCK, LLM_MODEL, API 키 형식 공유)
+7083d00 docs: 13주차 LLM 교체 현황 분석과 프롬프트 기록
+```
