@@ -185,6 +185,7 @@ def run_forecast(
             forecast, anomaly, guidance, consistency (dict, no_data면 anomaly 이하 None)
             brief (str), facts (dict[str, str]: 화면 표시용 숫자 문자열), anomaly_ym (str | None)
             transcript_file (str | None: 읽은 컨콜 파일 이름)
+            llm (dict: llm_module.generate_brief_detail 결과. llm_status, llm_message, retryable, used_fallback, usage)
             exports, quarterly, actuals, history (DataFrame: 대상 분기의 예측 이력)
 
     Raises:
@@ -213,13 +214,15 @@ def run_forecast(
         "facts": llm_module.build_brief_facts(forecast, {}, {}),
         "anomaly_ym": None,
         "transcript_file": None,
+        "llm": None,
         "exports": exports,
         "quarterly": quarterly,
         "actuals": actuals,
         "history": _quarter_history(_read_forecasts(paths["forecasts"]), target_quarter),
     }
     if forecast["status"] == forecaster.FORECAST_STATUS_NO_DATA:
-        result["brief"] = llm_module.generate_brief(forecast, {}, {})  # LLM 없이 안내 문장을 돌려준다
+        result["llm"] = llm_module.generate_brief_detail(forecast, {}, {})  # LLM 없이 안내 문장을 돌려준다
+        result["brief"] = result["llm"]["brief"]
         return result
 
     anomaly_ym = _latest_complete_ym(exports, target_quarter) or _quarter_months(target_quarter)[-1]
@@ -228,12 +231,14 @@ def run_forecast(
     transcript_text = _read_transcript(transcript_path)
     guidance = llm_module.extract_guidance(transcript_text)
     consistency = forecaster.compare_guidance(forecast, guidance)
+    brief_detail = llm_module.generate_brief_detail(forecast, anomaly, consistency)
 
     result.update(
         anomaly=anomaly,
         guidance=guidance,
         consistency=consistency,
-        brief=llm_module.generate_brief(forecast, anomaly, consistency),
+        brief=brief_detail["brief"],
+        llm=brief_detail,
         facts=llm_module.build_brief_facts(forecast, anomaly, consistency),
         anomaly_ym=anomaly_ym,
         transcript_file=transcript_path.name if transcript_text.strip() else None,
@@ -778,7 +783,11 @@ def main() -> None:
         target_quarter = args.quarter or default_target_quarter(args.data_dir)
         mode = "mock (USE_MOCK=true)" if llm_module.USE_MOCK else f"실제 API (USE_MOCK=false, {llm_module.CLAUDE_MODEL_NAME})"
         print(f"\n[LLM] {mode}")
-        _print_report(run_forecast(target_quarter, args.data_dir))
+        result = run_forecast(target_quarter, args.data_dir)
+        _print_report(result)
+        llm = result.get("llm") or {}
+        if llm.get("llm_message"):  # LLM 호출이 실패해 문장 틀로 대체됐으면 원인을 한 줄로 알린다
+            print(f"[LLM 안내] {llm['llm_message']} (상태: {llm['llm_status']})")
     except (ValueError, FileNotFoundError) as exc:
         print(f"\n[중단] {exc}")
 
