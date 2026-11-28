@@ -381,6 +381,7 @@ def render_details(upload: dict, result: dict | None) -> None:
                     "[MOCK]은 USE_MOCK=true 상태라 정해진 문장 틀로 만든 예시 문장이라는 표시입니다. "
                     ".env에서 USE_MOCK=false로 바꾸면 실제 Claude가 쓴 문장이 나옵니다."
                 )
+            _show_llm_status(result.get("llm"))
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["정제된 수출 자료", "분기 집계", "예측 이력", "올린 원본 CSV"])
     
@@ -405,6 +406,28 @@ def render_details(upload: dict, result: dict | None) -> None:
     with tab_raw:
         st.caption("올린 CSV를 가공하지 않고 그대로 보여 줍니다. 다른 지역, 다른 품목 행도 들어 있습니다.")
         st.dataframe(upload["raw"], column_config=_raw_column_labels(upload["raw"]), hide_index=True)
+
+def _show_llm_status(llm: dict | None) -> None:
+    """브리프 아래에 LLM 호출 결과를 보여 준다 (13주차 실패 방어).
+
+    - 실패하면 원인별 안내 문장을 보여 준다. 예외 원문이나 Traceback은 보여 주지 않는다.
+    - 다시 시도해 볼 만한 실패(요청 몰림, 시간 초과, 네트워크 끊김, 형식 오류)면 '다시 받기' 버튼을 보여 준다.
+      누르면 B 구역의 예측 캐시(forecast_cache_key)를 비워 run_forecast가 LLM을 다시 부르게 한다.
+    - 실제 호출에 성공하면 모델명과 토큰 사용량을 보여 준다 (시연 증거, 토큰 리포트용).
+    """
+    if not llm:
+        return
+    if llm["llm_message"]:
+        st.warning(f"{llm['llm_message']}\n\n(상태: {llm['llm_status']})")
+        if llm["retryable"] and st.button("AI 브리프 다시 받기", key="details_llm_retry"):
+            st.session_state.forecast_cache_key = None
+            st.rerun()
+    elif llm["usage"]:
+        usage = llm["usage"]
+        st.caption(
+            f"실제 Claude 응답 · 모델 {usage['model']} · 입력 {usage['input_tokens']:,} 토큰 · "
+            f"출력 {usage['output_tokens']:,} 토큰"
+        )
 
 
 _RAW_LABELS = {
