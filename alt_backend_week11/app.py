@@ -378,8 +378,8 @@ def render_details(upload: dict, result: dict | None) -> None:
             st.markdown(brief.replace("~", "\\~"))
             if brief.startswith("[MOCK]"):
                 st.caption(
-                    "[MOCK]은 ANTHROPIC_API_KEY가 없어 정해진 문장 틀로 만든 예시 문장이라는 표시입니다. "
-                    "13주차에 실제 LLM 문장으로 바뀝니다."
+                    "[MOCK]은 USE_MOCK=true 상태라 정해진 문장 틀로 만든 예시 문장이라는 표시입니다. "
+                    ".env에서 USE_MOCK=false로 바꾸면 실제 Claude가 쓴 문장이 나옵니다."
                 )
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["정제된 수출 자료", "분기 집계", "예측 이력", "올린 원본 CSV"])

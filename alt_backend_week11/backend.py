@@ -6,7 +6,7 @@
     python backend.py --no-refresh       API를 부르지 않고 data/에 저장된 자료로만 예측
     python backend.py --full-refresh     저장된 자료와 상관없이 처음부터 다시 수집
 
-필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY (ANTHROPIC_API_KEY는 선택, 없으면 mock 응답), data/actuals.csv.
+필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY, data/actuals.csv. 실제 LLM은 USE_MOCK=false와 ANTHROPIC_API_KEY가 있어야 쓴다 (기본은 mock).
 아래 단계 함수는 화면에 출력하지 않고 결과만 돌려주므로 Streamlit app.py가 `import backend`로 그대로 불러 쓴다.
     refresh_data, check_api, run_forecast, read_exports, read_uploaded_csv, import_exports,
     exports_chart_table, list_target_quarters, default_target_quarter
@@ -765,7 +765,9 @@ def main() -> None:
     parser.add_argument("--check-api", action="store_true", help="요청 2번으로 키와 응답 형식만 확인 (저장 안 함)")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="data 폴더 경로")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.WARNING, format="  경고: %(message)s")
+    logging.basicConfig(level=logging.WARNING, format="  [%(levelname)s] %(message)s")
+    # 토큰 사용 리포트용: LLM 호출마다 model, input/output_tokens, stop_reason 한 줄을 보여 준다
+    logging.getLogger(llm_module.__name__).setLevel(logging.INFO)
 
     if args.check_api:
         _print_check(check_api())
@@ -774,7 +776,7 @@ def main() -> None:
         if not args.no_refresh:
             _print_refresh(refresh_data(args.data_dir, full=args.full_refresh))
         target_quarter = args.quarter or default_target_quarter(args.data_dir)
-        mode = "mock (ANTHROPIC_API_KEY 없음)" if llm_module.USE_MOCK else llm_module.CLAUDE_MODEL_NAME
+        mode = "mock (USE_MOCK=true)" if llm_module.USE_MOCK else f"실제 API (USE_MOCK=false, {llm_module.CLAUDE_MODEL_NAME})"
         print(f"\n[LLM] {mode}")
         _print_report(run_forecast(target_quarter, args.data_dir))
     except (ValueError, FileNotFoundError) as exc:
