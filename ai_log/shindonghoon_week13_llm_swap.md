@@ -321,7 +321,73 @@ backend.py와 app.py는 수정하지 않아도 동작해야 한다. 내부 구�
 
 ## 3단계: 보안 감사 체크리스트 5~8번
 
-(다음 단계에서 작성)
+### 3-0. 점검 결과 요약 (코드 대조)
+
+| 번호 | 항목 | 점검 전 상태 | 조치 |
+|---|---|---|---|
+| 5 | 업로드 형식·필수 컬럼·용량 검증 | 형식(`type="csv"`, 인코딩·빈 파일·쉼표 오류), 필수 컬럼(`clean_exports`)은 있음. **용량(크기·행 수) 상한 없음** | 용량 검증 추가 |
+| 6 | 인젝션 방어 문구 + 데이터 구분자 | 1단계에서 적용 완료 | 근거 정리만 |
+| 7 | LLM 응답 검증(JSON 파싱 + 키 검증) | 1·2단계에서 적용 완료, `eval/exec/subprocess` 없음 | 근거 정리만 |
+| 8 | RateLimit·Timeout·파싱 실패 처리와 안내 | 2단계에서 적용 완료 | 근거 정리만 |
+
+### 3-1. 프롬프트
+
+> 사용 도구: (실제로 쓴 도구를 적는다)
+
+```text
+13주차 보안 감사 체크리스트(강의 3.4절 (4)) 중 5~8번을 alt_backend_week11 코드와 대조해 점검하려 한다.
+
+[점검]
+1. 5번 "업로드 파일의 형식·필수 컬럼·용량 검증 로직 존재"를 app.py load_upload(), backend.py read_uploaded_csv(),
+   hynix_nowcast/preprocess.py clean_exports()에서 확인하고, 형식·필수 컬럼·용량 각각이 있는지 위치와 함께 알려 준다.
+2. 6~8번은 1·2단계에서 만든 llm_module.py, backend.py, app.py의 해당 코드 위치(함수, 상수)를 근거로 정리한다.
+3. LLM 응답을 eval/exec, subprocess, SQL, 파일 경로로 쓰는 곳이 없는지 grep 명령으로 확인한다.
+
+[빠진 것이 있으면 보완]
+- 용량 검증이 없으면 backend.read_uploaded_csv에 추가한다.
+  상한: 파일 크기 5MB, 데이터 10만 행(강의 예시 기준). 상수 MAX_UPLOAD_BYTES, MAX_UPLOAD_ROWS로 둔다.
+  크기는 읽기 전에 검사하고, 행 수는 nrows=상한+1로만 읽어 큰 파일을 끝까지 메모리에 올리지 않는다.
+  초과하면 기존 메시지 규칙대로 "용량 초과: ..."로 시작하는 ValueError를 낸다(app.py가 except ValueError로 이미 잡는다).
+- app.py의 _UPLOAD_ERROR_HINTS에 "용량 초과" 고치는 방법 한 줄을 추가한다.
+- 기존 시그니처와 기존 테스트는 바꾸지 않는다. tests/test_upload_backend.py에 상한을 monkeypatch로 낮춘 테스트 2개를 추가한다.
+
+[출력]
+- 5~8번 각각: 확인 결과(☑/✖), 근거(파일·함수·상수), 확인 방법(테스트, 명령, 캡처), 한계를 표로 정리한
+  security_checklist_week13.md 초안. 1~4번, 9번은 다른 팀원 담당이므로 빈칸으로 둔다.
+```
+
+### 3-2. AI 생성 결과 요지
+
+| 파일 | 변경 내용 | 이유 |
+|---|---|---|
+| `backend.py` | `MAX_UPLOAD_BYTES = 5MB`, `MAX_UPLOAD_ROWS = 100,000`, `read_uploaded_csv()`에 크기 검사(읽기 전) + `nrows=상한+1` 행 수 검사, `_upload_size_bytes()` 신규 | 체크리스트 5번의 "용량" 미충족 보완. 큰 파일로 메모리·저장 공간을 쓰는 것을 막음 |
+| `app.py` (A 구역) | `_UPLOAD_ERROR_HINTS`에 "용량 초과" 안내 한 줄 | 기존 안내 방식(원인 + 고치는 방법)과 같게. A 구역 담당 조현모와 PR에서 공유 |
+| `tests/test_upload_backend.py` | `test_too_many_rows_raises_capacity_error`, `test_too_large_file_raises_capacity_error` | 상한을 낮춰 네트워크·대용량 파일 없이 검증 |
+| `security_checklist_week13.md` (신규) | 9개 항목 표 + 5~8번 근거·확인 방법·한계 | 제출 문서. 1~4번, 9번은 담당 팀원이 채움 |
+
+- 검증: `python -m pytest -q` → `24 passed` (2단계 22 + 신규 2)
+- `grep -rnE "\beval\(|\bexec\(|subprocess|os\.system|\.execute\(" --include=*.py .` → tests 제외 결과 없음
+
+### 3-3. 오류 확인 / 3-4. 오류 해결
+
+| # | 증상 | 원인 | 해결 | 커밋 |
+|---|---|---|---|---|
+| 1 | 체크리스트 5번 "용량" 미충족 | 11주차 업로드 검증이 형식·필수 컬럼만 다룸 (Streamlit 기본 업로드 상한은 200MB) | 5MB·10만 행 상한 추가 | (해시) |
+
+### 3-5. 커밋
+
+| 커밋 해시 | 메시지 | 내용 |
+|---|---|---|
+| (해시) | `docs: 13주차 3단계 보안 체크리스트 5~8 점검 프롬프트 기록` | 3-0, 3-1 |
+| (해시) | `feat: 업로드 CSV 용량 상한(5MB, 10만 행) 검증과 안내 추가` | backend.py, app.py |
+| (해시) | `test: 업로드 용량 초과 테스트 2개` | tests/test_upload_backend.py |
+| (해시) | `docs: 13주차 보안 감사 체크리스트(5~8번 근거) 추가` | security_checklist_week13.md |
+
+### 3-6. 실행 로그
+
+```text
+(pytest 24 passed 캡처, grep 결과 캡처, 용량 초과 CSV 업로드 화면 캡처)
+```
 
 ---
 
