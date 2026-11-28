@@ -237,6 +237,86 @@ backend.py와 app.py는 수정하지 않아도 동작해야 한다. 내부 구�
 - 시연용 실패 재현 방법(예: Wi-Fi를 끄고 다시 예측, .env의 LLM_MODEL을 잘못된 이름으로 바꾸기)을 알려 준다.
 ```
 
+### 2-2. AI 생성 결과 요지
+
+| 파일 | 변경 내용 | 이유 |
+|---|---|---|
+| `llm_module.py` | `_call_real`: `max_retries=0` + 직접 재시도 루프. RateLimit·Timeout·5xx만 최대 3번(대기 1초→2초, RateLimit은 retry-after 최대 10초) | 강의 3.3절 지수 백오프. SDK 재시도와 겹치면 호출 수가 불어나 한도를 낭비 |
+| 〃 | `_classify_error`: 예외 → 상태 코드. `APITimeoutError`를 `APIConnectionError`보다 먼저 검사 | Timeout이 Connection의 하위 클래스라 순서가 바뀌면 시간 초과가 "네트워크 끊김"으로 잘못 안내됨 |
+| 〃 | `LLM_STATUS_MESSAGES`: 상태 코드 14개 → (안내 문장, 재시도 버튼 여부) | 실패 종류마다 사용자 언어로 안내 |
+| 〃 | `_request_parsed`: JSON 형식이 틀리면 1번만 다시 요청. 호출 자체가 실패하면 재요청하지 않음 | 강의 기준 "1회 재요청". 한 함수 호출 상한 4번 |
+| 〃 | `generate_brief_detail()` 신규, `generate_brief()`는 그 `["brief"]`만 반환 | 공개 함수 시그니처 유지(어댑터 패턴) + 실패 정보 전달 |
+| 〃 | `extract_guidance` 반환에 `llm_status` 키 추가, 가이던스 6개 키가 모두 있어야 성공으로 봄 | 가이던스 실패도 원인 확인 가능 |
+| 〃 | facts 밖 숫자·금지어 검사 실패를 `validation_failed` 상태로 구분 | 프롬프트에 없던 상태. "형식 오류"와 "내용 검증 실패"를 구분하려고 추가 (프롬프트와 다른 점) |
+| 〃 | `skipped` 상태: LLM을 부르지 않은 경우(빈 컨콜, 예측 불가 분기) | 프롬프트에 없던 상태. 실패로 오인하지 않게 추가 (프롬프트와 다른 점) |
+| `backend.py` | `run_forecast` 결과에 `"llm"` 키, 터미널에 `[LLM 안내] ...` 한 줄 | 화면과 터미널이 같은 정보를 씀 |
+| `app.py` (D 구역) | `_show_llm_status()`: 실패하면 `st.warning` + "AI 브리프 다시 받기"(key `details_llm_retry`), 성공하면 모델·토큰 캡션 | 실패 방어 시연. 재시도 버튼은 B 구역의 `forecast_cache_key`를 비움 → B 구역 담당(신동훈)과 PR에서 공유 |
+| `tests/test_llm_module.py` (신규) | 가짜 클라이언트로 11개 시나리오 | 네트워크·비용 없이 방어 동작 검증 |
+
+- 검증:
+  - `pytest` → `22 passed` (기존 11 + 신규 11)
+  - Streamlit AppTest로 `_show_llm_status` 확인: connection 실패 시 경고 문구와 버튼 표시, 버튼을 누르면 `forecast_cache_key`가 `None`이 됨, 성공 시 토큰 캡션 표시
+
+### 2-3. 오류 확인
+
+| # | 증상(실제 메시지) | 원인 | 확인 방법 |
+|---|---|---|---|
+| 1 | `backend.py` 수정 중 에디터에서 `brief_detail` 변수가 회색(사용되지 않음)으로 표시됨 | `brief_detail = llm_module.generate_brief_detail(forecast, anomaly, consistency` 줄 끝의 닫는 괄호 `)` 누락. 아래 `result.update(...)` 전체가 함수 인자로 읽힘 | 에디터 표시 확인 → 해당 줄 괄호 짝 확인 |
+| 2 | (의도한 실패) `[WARNING] LLM 호출 실패 (1/3번째 시도): NotFoundError (HTTP 404) ... 'message': 'model: claude-haiku-9-9'` | `.env`의 `LLM_MODEL`을 존재하지 않는 이름으로 바꿈 (실패 방어 시연용) | T2 실행 |
+
+### 2-4. 오류 해결
+
+| # | 해결 내용 | 커밋 |
+|---|---|---|
+| 1 | 닫는 괄호를 추가한 뒤 `pytest` 통과를 확인하고 커밋 | `f52317e` |
+| 2 | 코드 수정 없음. 방어 코드가 의도대로 동작함: 404는 재시도하지 않고 1번째 시도에서 멈춤 → 브리프는 문장 틀로 대체 → 터미널 맨 아래 `[LLM 안내] 모델 이름을 찾을 수 없습니다...` 출력. 확인 후 `LLM_MODEL=claude-haiku-5-5`로 되돌림 | `46ce936`, `f52317e` |
+
+### 2-5. 커밋
+
+| 커밋 해시 | 메시지 | 내용 |
+|---|---|---|
+| `3f39fc4` | `docs: 13주차 2단계 방어 코드 현황과 프롬프트 기록` | 2-0 현황, 2-1 프롬프트 |
+| `46ce936` | `feat: LLM 호출 재시도(지수 백오프)·실패 종류 분류·JSON 파싱 1회 재요청` | llm_module.py |
+| `f52317e` | `feat: run_forecast 결과에 LLM 호출 상태(llm) 전달, 터미널 실패 안내` | backend.py |
+| `dd214cd` | `feat: 브리프 아래 LLM 실패 안내·재시도 버튼, 성공 시 모델·토큰 표시` | app.py (D 구역) |
+| `1c703ee` | `test: LLM 재시도·실패 분류·파싱 재요청 테스트 11개 (가짜 클라이언트, 네트워크 없음)` | tests/test_llm_module.py |
+
+### 2-6. 실행 로그 / 실패 방어 시연
+
+**T1. 정상 실행** (`USE_MOCK=false`, `LLM_MODEL=claude-haiku-5-5`, `python backend.py --no-refresh`, 2026-11-29) / 캡처: `T1_real_api_ok.png`
+
+```text
+[LLM] 실제 API (USE_MOCK=false, claude-haiku-5-5)
+  [INFO] LLM 사용량: model=claude-haiku-5-5 input_tokens=1081 output_tokens=319 stop_reason=end_turn
+[예상 매출] 77.7조 원 (범위 56.1~99.7조 원), 직전 분기 대비 -25.7%
+[브리프] 2026년 4분기 SK하이닉스 매출은 예상치 77.7조 원이며, 예상 범위는 56.1~99.7조 원입니다. 직전 분기 실적 대비 변화율은 -25.7%로 추정됩니다. 이번 추정에는 최근 1개월의 수출 데이터가 반영되었고, 최근 4개 분기 매출/수출 비율 평균 2.95가 적용되었습니다. 최근 월 이천, 청주 메모리 수출은 전년 동월 대비 +71.2% 증가했으며, 이상치 판정은 정상입니다. 컨퍼런스콜 가이던스와의 방향 비교 결과는 판단불가여서 확인할 수 없습니다. 반영된 수출이 1개월뿐이라 남은 달의 수출에 따라 추정치가 달라질 수 있습니다.
+```
+
+**T2. 실패 방어: 모델명 오류** (`LLM_MODEL=claude-haiku-9-9`) / 캡처: `T2_model_not_found.png`
+
+```text
+[LLM] 실제 API (USE_MOCK=false, claude-haiku-9-9)
+  [WARNING] LLM 호출 실패 (1/3번째 시도): NotFoundError (HTTP 404) Error code: 404 - {'type': 'error', 'error': {'type': 'not_found_error', 'message': 'model: claude-haiku-9-9'}, ...}
+[브리프] 2026Q4 예상 매출은 77.7조 원(56.1~99.7조 원)이며, 직전 분기 대비 -25.7% 변화가 예상됩니다. 1개월 수출 자료에 최근 4개 분기 평균 비율(2.95)을 적용한 추정입니다. 최근 월 이천, 청주 메모리 수출은 전년 동월 대비 +71.2%(이상치 판정: 정상)이며, 가이던스 비교 결과는 판단불가입니다.
+[LLM 안내] 모델 이름을 찾을 수 없습니다. .env의 LLM_MODEL을 확인해 주세요. (상태: model_not_found)
+```
+
+**T3. 테스트**: `python -m pytest -q` → `22 passed` / 캡처: `T3_pytest.png`
+
+**S1~S3. 화면** (`streamlit run app.py`, `samples/exports_normal.csv` 업로드)
+
+| 캡처 | 상황 | 결과 |
+|---|---|---|
+| `S1_brief_real.png` | 정상 | 실제 브리프 + `실제 Claude 응답 · 모델 claude-haiku-5-5 · 입력 (N) 토큰 · 출력 (M) 토큰` |
+| `S2_network_error.png` | Wi-Fi 끄고 다시 예측 | `인터넷 연결을 확인한 뒤 다시 시도해 주세요. (상태: connection)` + "AI 브리프 다시 받기" 버튼, 앱은 죽지 않고 문장 틀 브리프 표시 |
+| `S3_retry_recovered.png` | Wi-Fi 켜고 버튼 클릭 | 경고가 사라지고 실제 브리프로 복구 |
+
+관찰:
+- 정상 실행의 브리프는 실행마다 문장이 조금씩 다르다(T1과 1단계 결과 비교). 숫자는 모두 facts 값 그대로라 검증을 통과했다. 출력 토큰도 335 → 319로 실행마다 다르다.
+- 모델명 오류(404)는 재시도해도 소용없는 오류로 분류돼 `1/3번째 시도`에서 바로 멈췄다. 한도를 낭비하지 않는다.
+- 실패해도 앱과 터미널 출력은 끊기지 않았다. 숫자, 표, 문장 틀 브리프는 그대로 나오고 LLM 부분만 원인과 함께 안내했다.
+- 남은 점: 경고 로그에 API 오류 본문(request_id 포함)이 그대로 찍힌다. 비밀 값은 아니지만 터미널 전용 로그이고, 화면에는 안내 문장만 보이게 했다. RateLimit·Timeout 재시도는 실제로 일으키기 어려워 가짜 클라이언트 테스트(T3)로만 검증했다.
+
 ---
 
 ## 3단계: 보안 감사 체크리스트 5~8번
