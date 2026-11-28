@@ -155,7 +155,87 @@ backend.py와 app.py는 수정하지 않아도 동작해야 한다. 내부 구�
 
 ## 2단계: 방어 코드 (RateLimit · Timeout · 파싱 실패 · 재시도 UX)
 
-(다음 단계에서 작성)
+### 2-0. 1단계 후 남은 문제 (2단계의 출발점)
+
+| 상황 | 지금 동작 | 문제 |
+|---|---|---|
+| RateLimit(429), Timeout | SDK가 1번 재시도한 뒤 실패하면 `""` | 대기 후 재시도(지수 백오프) 없음 |
+| 인증 실패(401), 모델명 오타(404), 네트워크 끊김 | 경고 로그만 남기고 문장 틀로 대체 | 화면에서는 정상처럼 보여 사용자가 실패를 모름 |
+| LLM이 JSON 형식을 어김 | 바로 문장 틀로 대체 | 강의 기준인 "1회 재요청"이 없음 |
+| 실패 후 다시 시도 | 사이드바 "최신 자료로 다시 예측" 버튼을 찾아 눌러야 함 | 실패한 자리에 재시도 버튼이 없음 |
+| Streamlit 실행 | usage 로그가 터미널에 안 보임 | 화면 시연 영상에서 실제 호출 증거가 약함 |
+
+### 2-1. 프롬프트
+
+> 사용 도구: (copilot chat)
+
+```text
+너는 Python 백엔드 개발자다. alt_backend_week11/hynix_nowcast/llm_module.py는 1단계에서 실제 Claude API로
+교체를 마쳤다(USE_MOCK, LLM_MODEL 환경 변수, system/user 분리, usage 로그). 이번에는 13주차 강의 3.3절
+"실패를 전제로 설계한다"에 맞춰 방어 코드를 넣는다.
+
+[유지할 것]
+- 공개 함수 extract_guidance(transcript_text) -> dict, generate_brief(forecast, anomaly, consistency) -> str의
+  시그니처와 반환 형식은 바꾸지 않는다. 기존 호출부와 tests/는 수정 없이 동작해야 한다.
+- JSON 파싱, 허용값 검사, facts 밖 숫자 검사, 금지어 검사, 실패 시 BRIEF_TEMPLATES 문장으로 대체하는 동작은 그대로 둔다.
+- API 키, 프롬프트 전문, 응답 전문은 로그와 화면에 절대 내보내지 않는다.
+
+[1. 재시도 (llm_module.py)]
+- anthropic.RateLimitError, anthropic.APITimeoutError, anthropic.InternalServerError(5xx, 과부하)만
+  지수 백오프로 최대 3번 시도한다(대기 1초 → 2초). 마지막 시도도 실패하면 재시도를 멈춘다.
+- SDK 자체 재시도와 겹치지 않게 anthropic.Anthropic(max_retries=0)으로 둔다.
+- RateLimitError에 retry-after 헤더가 있으면 그 값(최대 10초)을 대기 시간으로 쓴다.
+- AuthenticationError(401), PermissionDeniedError(403), NotFoundError(404, 모델명 오타), BadRequestError(400),
+  APIConnectionError(네트워크 끊김)는 재시도해도 소용없으므로 바로 실패로 처리한다.
+- 예외는 구체적인 것부터 잡고, except Exception 같은 넓은 처리는 마지막 안전망으로만 둔다.
+
+[2. 실패 종류를 호출부까지 전달]
+- 호출 결과를 상태 코드로 분류한다:
+  "ok", "mock", "no_key", "rate_limit", "timeout", "server_error", "connection", "auth", "model_not_found",
+  "bad_request", "parse_error", "unknown"
+- 상태 코드마다 사용자에게 보여 줄 한국어 안내 문장과 재시도 버튼을 보여 줄지 여부를 상수 표로 둔다. 예:
+  rate_limit  → "요청이 몰려 AI 응답을 받지 못했습니다. 30초 뒤 다시 시도해 주세요." (재시도 버튼 O)
+  timeout     → "AI 응답이 늦어 시간이 초과됐습니다. 다시 시도해 주세요." (O)
+  connection  → "인터넷 연결을 확인한 뒤 다시 시도해 주세요." (O)
+  auth        → "API 키가 올바르지 않습니다. .env의 ANTHROPIC_API_KEY를 확인해 주세요." (X)
+  model_not_found → "모델 이름(LLM_MODEL)을 확인해 주세요." (X)
+  parse_error → "AI 응답 형식이 올바르지 않아 기본 문장으로 보여 줍니다." (O)
+- 공개 함수 시그니처를 지키기 위해 새 함수를 추가한다:
+  generate_brief_detail(forecast, anomaly, consistency) -> dict
+    {"brief": str, "llm_status": str, "llm_message": str, "retryable": bool,
+     "used_fallback": bool, "usage": {"input_tokens": int, "output_tokens": int} | None}
+  generate_brief는 generate_brief_detail(...)["brief"]만 돌려주게 바꾼다.
+- extract_guidance의 반환 dict에는 "llm_status" 키 하나만 추가한다(기존 키는 그대로).
+
+[3. 파싱 실패 1회 재요청]
+- 응답이 JSON이 아니거나 필수 키(브리프는 sentences, 가이던스는 6개 키)가 없으면 같은 요청을 1번만 다시 보낸다.
+- 그래도 실패하면 llm_status="parse_error"로 두고 기존처럼 문장 틀/기본값으로 대체한다.
+- 반복문 안 API 호출에는 반드시 상한을 둔다(재시도 포함 한 함수당 최대 4번 호출).
+
+[4. backend.py]
+- run_forecast 결과 dict에 "llm" 키를 추가해 generate_brief_detail의 llm_status, llm_message, retryable,
+  used_fallback, usage를 담는다. brief 키는 그대로 둔다.
+- main()의 터미널 출력에 실패 시 "[LLM 안내] ..." 한 줄을 추가한다.
+
+[5. app.py (D 구역 render_details의 브리프 아래)]
+- result["llm"]["llm_status"]가 "ok"나 "mock"이 아니면 st.warning(또는 st.error)으로 llm_message를 보여 준다.
+  Traceback이나 예외 원문은 보여 주지 않는다.
+- retryable이 True면 "AI 브리프 다시 받기" 버튼(key는 details_ 접두어)을 보여 준다.
+  누르면 session_state.forecast_cache_key를 None으로 비우고 st.rerun()해 run_forecast가 다시 실행되게 한다.
+- 성공하면 st.caption으로 "모델 claude-haiku-5-5 · 입력 N 토큰 · 출력 M 토큰"을 보여 준다(시연 증거, 토큰 리포트용).
+- 다른 구역의 함수, 위젯 key, session_state 키는 건드리지 않는다.
+
+[6. 테스트 (tests/test_llm_module.py 신규)]
+- 네트워크 없이 실행되도록 anthropic 클라이언트를 가짜 객체로 바꿔(monkeypatch) 아래를 검증한다:
+  RateLimitError 2번 뒤 성공 → llm_status "ok", 호출 3번 / Timeout 3번 → "timeout", 호출 3번(대기는 0초로 패치)
+  AuthenticationError → "auth", 호출 1번 / JSON 아닌 응답 2번 → "parse_error", 호출 2번, 문장 틀로 대체
+  키 없음 → "no_key" / USE_MOCK=true → "mock"
+- 기존 tests/도 그대로 통과해야 한다.
+
+[출력 형식]
+- 바뀐 함수와 새 함수만 보여 주고, 변경마다 이유를 한 줄씩 붙인다.
+- 시연용 실패 재현 방법(예: Wi-Fi를 끄고 다시 예측, .env의 LLM_MODEL을 잘못된 이름으로 바꾸기)을 알려 준다.
+```
 
 ---
 
