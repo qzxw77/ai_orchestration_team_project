@@ -35,6 +35,9 @@ CHART_MONTHS = 25
 USD_PER_100M = 1e8
 KRW_PER_TRILLION = 1e12
 DISCLAIMER = "이 결과는 공개 통계로 계산한 참고용 추정치이며 투자 권유가 아닙니다."
+# 업로드 용량 상한 (13주차 보안 감사 5번). 관세청 시군구별 원자료는 한 달에 수천 행이라 넉넉하다
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_UPLOAD_ROWS = 100_000
 
 EXPORTS_KEY_COLUMNS = list(preprocess.EXPORTS_KEY_COLUMNS)
 FORECASTS_COLUMNS = (
@@ -269,20 +272,51 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
             "빈 파일: ..." 내용이 없는 파일
             "인코딩 오류: ..." UTF-8, cp949 모두로 읽을 수 없는 파일 (UTF-16 등)
             "CSV 형식 오류: ..." 쉼표 구분이 맞지 않는 파일
+            "용량 초과: ..." MAX_UPLOAD_BYTES(5MB)보다 크거나 MAX_UPLOAD_ROWS(10만 행)보다 행이 많은 파일
     """
+    size = _upload_size_bytes(source)
+    if size is not None and size > MAX_UPLOAD_BYTES:
+        raise ValueError(
+            f"용량 초과: 파일 크기 {size / 1024 / 1024:.1f}MB가 상한 {MAX_UPLOAD_BYTES // 1024 // 1024}MB를 넘습니다."
+        )
+    # 상한보다 1행만 더 읽어 초과 여부를 판단한다 (큰 파일을 끝까지 메모리에 올리지 않는다)
+    read_options = {"dtype": str, "keep_default_na": False, "nrows": MAX_UPLOAD_ROWS + 1}
     try:
         try:
-            return pd.read_csv(source, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+            table = pd.read_csv(source, encoding="utf-8-sig", **read_options)
         except UnicodeDecodeError:
             if hasattr(source, "seek"):
                 source.seek(0)
-            return pd.read_csv(source, dtype=str, keep_default_na=False, encoding="cp949")
+            table = pd.read_csv(source, encoding="cp949", **read_options)
     except pd.errors.EmptyDataError as exc:
         raise ValueError("빈 파일: 파일에 내용이 없습니다.") from exc
     except UnicodeDecodeError as exc:
         raise ValueError("인코딩 오류: UTF-8과 cp949(엑셀 기본 CSV)로 모두 읽을 수 없습니다 (UTF-16 등).") from exc
     except pd.errors.ParserError as exc:
         raise ValueError(f"CSV 형식 오류: 쉼표로 구분된 표로 읽을 수 없습니다 ({exc})") from exc
+    if len(table) > MAX_UPLOAD_ROWS:
+        raise ValueError(f"용량 초과: 데이터 행이 상한 {MAX_UPLOAD_ROWS:,}행을 넘습니다.")
+    return table
+
+
+def _upload_size_bytes(source: object) -> int | None:
+    """올린 파일의 바이트 크기. st.file_uploader 파일은 size, 파일 객체는 seek/tell, 경로는 파일 크기로 잰다.
+
+    Returns:
+        바이트 수. 잴 수 없으면 None (행 수 상한으로만 막는다).
+    """
+    size = getattr(source, "size", None)
+    if isinstance(size, int):
+        return size
+    if hasattr(source, "seek") and hasattr(source, "tell"):
+        position = source.tell()
+        source.seek(0, os.SEEK_END)
+        end = source.tell()
+        source.seek(position)
+        return end
+    if isinstance(source, (str, Path)) and Path(source).is_file():
+        return Path(source).stat().st_size
+    return None
 
 
 def import_exports(raw_df: pd.DataFrame, data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> dict:
