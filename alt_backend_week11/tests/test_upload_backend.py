@@ -117,6 +117,20 @@ def test_unreadable_errors_are_still_value_error_subclasses(sample_raw):
         with pytest.raises(ValueError):
             backend.read_uploaded_csv(io.BytesIO(payload))
 
+def test_too_many_rows_raises_capacity_error(sample_raw, monkeypatch):
+    """13주차 보안 감사 5번: 행 수 상한을 넘는 파일은 저장 전에 거절한다."""
+    monkeypatch.setattr(backend, "MAX_UPLOAD_ROWS", 3)
+    with pytest.raises(ValueError, match="^용량 초과"):
+        backend.read_uploaded_csv(_csv_bytes(sample_raw.head(4)))
+    assert len(backend.read_uploaded_csv(_csv_bytes(sample_raw.head(3)))) == 3  # 상한과 같으면 통과
+
+
+def test_too_large_file_raises_capacity_error(sample_raw, monkeypatch):
+    """13주차 보안 감사 5번: 바이트 크기 상한을 넘는 파일은 읽기 전에 거절한다."""
+    monkeypatch.setattr(backend, "MAX_UPLOAD_BYTES", 10)
+    with pytest.raises(ValueError, match="^용량 초과"):
+        backend.read_uploaded_csv(_csv_bytes(sample_raw.head(5)))
+
 
 def test_upload_with_existing_and_new_month_counts_both(tmp_path):
     first = pd.DataFrame([
