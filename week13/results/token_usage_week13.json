@@ -1,0 +1,26 @@
+[
+  {
+    "기능": "브리프",
+    "model": "claude-haiku-5-5",
+    "max_tokens": 800,
+    "input_tokens": 1141,
+    "output_tokens": 325,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "stop_reason": "end_turn",
+    "seconds": 1.89,
+    "cost_usd": 0.0002766
+  },
+  {
+    "기능": "가이던스",
+    "model": "claude-haiku-5-5",
+    "max_tokens": 800,
+    "input_tokens": 1695,
+    "output_tokens": 744,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "stop_reason": "end_turn",
+    "seconds": 3.14,
+    "cost_usd": 0.0005415
+  }
+]
