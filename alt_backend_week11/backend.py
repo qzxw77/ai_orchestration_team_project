@@ -203,7 +203,7 @@ def run_forecast(
     exports = read_exports(data_dir)
     fx = _read_table(paths["fx"], data_loader.FX_COLUMNS, float_columns=("usdkrw",))
     quarterly = preprocess.aggregate_quarterly(exports, fx)
-    forecast = forecaster.estimate_revenue(quarterly, actuals, target_quarter)
+    forecast = forecaster.estimate_revenue(quarterly, actuals, target_quarter, exports_df=exports)
 
     result = {
         "target_quarter": target_quarter,

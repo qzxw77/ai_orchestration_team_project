@@ -40,7 +40,8 @@ def run_backtest(exports: pd.DataFrame, fx: pd.DataFrame, actuals: pd.DataFrame,
         ratio_rule: forecaster.RATIO_RULES 중 하나.
 
     Returns:
-        month, release_date, quarter, months_available, estimate_krw, actual_krw, error_pct 열의 표.
+        month, release_date, quarter, months_available, estimate_krw, actual_krw, error_pct,
+        lower_krw, upper_krw, band_method(현재 범위), ratio_lower_krw, ratio_upper_krw(예전 범위) 열의 표.
         실적이 아직 없는 분기는 actual_krw, error_pct가 NaN이다.
     """
     rows = []
@@ -53,7 +54,8 @@ def run_backtest(exports: pd.DataFrame, fx: pd.DataFrame, actuals: pd.DataFrame,
         quarter = _quarter_of(period)
         quarterly = preprocess.aggregate_quarterly(exports.loc[exports["ym"] <= ym], fx.loc[fx["date"] < release])
         known = actuals.loc[actuals["announced_date"] < release, ["quarter", "revenue_krw"]]
-        forecast = forecaster.estimate_revenue(quarterly, known, quarter, ratio_rule=ratio_rule)
+        known_exports = exports.loc[exports["ym"] <= ym]
+        forecast = forecaster.estimate_revenue(quarterly, known, quarter, ratio_rule=ratio_rule, exports_df=known_exports)
         if forecast["status"] != forecaster.FORECAST_STATUS_OK:
             continue
         actual = actual_by_quarter.get(quarter)
@@ -67,6 +69,11 @@ def run_backtest(exports: pd.DataFrame, fx: pd.DataFrame, actuals: pd.DataFrame,
                 "estimate_krw": forecast["estimate_krw"],
                 "actual_krw": actual,
                 "error_pct": (forecast["estimate_krw"] / actual - 1) * 100 if actual else float("nan"),
+                "lower_krw": forecast["lower_krw"],
+                "upper_krw": forecast["upper_krw"],
+                "band_method": forecast["band_method"],
+                "ratio_lower_krw": forecast["ratio_lower_krw"],
+                "ratio_upper_krw": forecast["ratio_upper_krw"],
             }
         )
     return pd.DataFrame(rows)
@@ -86,6 +93,29 @@ def summarize(table: pd.DataFrame, start_ym: str | None = None, end_ym: str | No
         "bias_pct": done["error_pct"].mean(),
         "mape_full_quarter_pct": full["error_pct"].abs().mean(),
     }
+
+
+def summarize_band(
+    table: pd.DataFrame, months_available: int = forecaster.MONTHS_PER_QUARTER, start_ym: str | None = None,
+    end_ym: str | None = None, lower: str = "lower_krw", upper: str = "upper_krw",
+) -> dict:
+    """검증 기준 4(범위)를 잰다: 실제 매출이 [하한, 상한] 안에 든 분기 수와 평균 폭.
+
+    폭(%p) = (상한 - 하한) / 중앙값 x 100. 기본은 3개월 반영 시점(t3)이고, lower/upper로
+    예전 방식(ratio_lower_krw, ratio_upper_krw)도 같은 방법으로 잴 수 있다.
+
+    Returns:
+        {"n": 분기 수, "hits": 적중 분기 수, "mean_width_pctp": 평균 폭}
+    """
+    done = table.dropna(subset=["error_pct"])
+    done = done.loc[done["months_available"] == months_available]
+    if start_ym:
+        done = done.loc[done["month"] >= start_ym]
+    if end_ym:
+        done = done.loc[done["month"] < end_ym]
+    hits = (done["actual_krw"] >= done[lower]) & (done["actual_krw"] <= done[upper])
+    width = (done[upper] - done[lower]) / done["estimate_krw"] * 100
+    return {"n": len(done), "hits": int(hits.sum()), "mean_width_pctp": float(width.mean()) if len(done) else float("nan")}
 
 
 def is_oos_split(tables: dict[str, pd.DataFrame], split_ym: str, candidates: tuple[str, ...]) -> dict:
@@ -124,6 +154,14 @@ def main() -> None:
               f" {i['mape_pct']:6.1f}% {o['mape_pct']:6.1f}%{mark}")
     split = is_oos_split(tables, args.split, forecaster.BASE_RATIO_RULES)
     print(f"\n[IS/OOS 고정 분할] IS 최적 규칙: {split['picked']} -> OOS MAPE {split['picked_oos_mape']:.1f}%")
+    print("\n[검증 기준 4: 범위] 적중 분기 수 / 평균 폭 (폭 = (상한-하한)/중앙값). 예전 = 기준 비율 최소~최대")
+    print(f"{'ratio_rule':10s} {'시점':>4s} {'n':>3s} {'현재 적중':>8s} {'현재 폭':>8s} {'예전 적중':>8s} {'예전 폭':>8s}")
+    for rule in forecaster.RATIO_RULES:
+        for months in (1, 2, forecaster.MONTHS_PER_QUARTER):
+            new = summarize_band(tables[rule], months)
+            old = summarize_band(tables[rule], months, lower="ratio_lower_krw", upper="ratio_upper_krw")
+            print(f"{rule:10s} {'t' + str(months):>4s} {new['n']:3d} {new['hits']:5d}/{new['n']:<2d}"
+                  f" {new['mean_width_pctp']:7.1f}%p {old['hits']:5d}/{old['n']:<2d} {old['mean_width_pctp']:7.1f}%p")
     auto = tables[forecaster.RATIO_RULE_AUTO].dropna(subset=["error_pct"])
     print("[auto 선택 이력]", ", ".join(f"{m}:{r}" for m, r in zip(auto["month"], auto["rule_used"])))
 

@@ -23,6 +23,13 @@ BASE_RATIO_RULES = (RATIO_RULE_AVG, RATIO_RULE_LAST, RATIO_RULE_DRIFT)  # 동점
 RATIO_RULES = BASE_RATIO_RULES + (RATIO_RULE_AUTO,)
 DEFAULT_RATIO_RULE = RATIO_RULE_AUTO
 
+# 예상 범위(하한~상한): 같은 규칙이 과거 분기에서 낸 오차로 잡는다 (자세한 근거는 README "예상 범위").
+# BAND_COVERAGE는 검증 기준 4의 근거("이론 적중률 60%")와 같은 값으로, 백테스트 결과를 보기 전에 정했다.
+BAND_COVERAGE = 0.6        # 과거 |실제/추정 - 1|의 60% 분위수를 반폭으로 쓴다
+BAND_MIN_ERRORS = 3        # 채점된 과거 분기가 이보다 적으면 예전 방식(기준 비율 최소~최대)으로 범위를 잡는다
+BAND_METHOD_PAST_ERROR = "past_error"
+BAND_METHOD_RATIO_RANGE = "ratio_range"
+
 FORECAST_STATUS_OK = "ok"
 FORECAST_STATUS_NO_DATA = "no_data"
 FORECAST_STATUS_INSUFFICIENT = "insufficient_history"
@@ -55,6 +62,7 @@ def estimate_revenue(
     actuals_df: pd.DataFrame,
     target_quarter: str,
     ratio_rule: str = DEFAULT_RATIO_RULE,
+    exports_df: pd.DataFrame | None = None,
 ) -> dict:
     """대상 분기 매출을 과거 분기의 (매출/환율)/수출 비율로 추정한다.
 
@@ -67,8 +75,14 @@ def estimate_revenue(
         auto  대상 분기보다 앞선 기준 분기 각각을 "그 앞 RATIO_WINDOW개 분기로 추정"해 보고,
               절대 오차 평균이 가장 작은 규칙(avg, last, drift 중)을 쓴다 (기본값).
               채점할 분기가 없으면 avg를 쓴다. 대상 분기와 그 뒤의 실적은 채점에도 쓰지 않는다.
-    하한, 상한 = 분기 수출 추정 x (기준 비율과 적용 비율 중 최솟값, 최댓값) x 대상 분기 평균 환율이다.
-    (drift는 기준 비율 범위 밖으로 나갈 수 있어 적용 비율도 범위에 넣는다. avg에서는 예전과 같은 값이다.)
+    하한, 상한 (band_method="past_error", 기본):
+        기준 분기 각각을 "그 앞 정보만으로" 같은 규칙(auto면 그 시점에 auto가 골랐을 규칙)으로 추정했을 때의
+        |실제/추정 - 1|을 모으고, 그 BAND_COVERAGE 분위수 h로 중앙값 x (1 - h) ~ 중앙값 x (1 + h)를 쓴다.
+        대상 분기 수출이 3개월 미만이면, 같은 과거 분기의 앞 몇 개월만으로 분기 수출을 채웠을 때의 오차도
+        같이 반영한다 (exports_df가 있을 때). 그래서 범위는 중앙값을 가운데에 두고, 자료가 쌓일수록 좁아진다.
+    채점된 과거 분기가 BAND_MIN_ERRORS개보다 적으면 (band_method="ratio_range") 예전 방식대로
+        분기 수출 추정 x (기준 비율과 적용 비율 중 최솟값, 최댓값) x 대상 분기 평균 환율을 쓴다.
+    예전 방식의 범위는 비교용으로 ratio_lower_krw, ratio_upper_krw에 항상 넣는다.
     대상 분기와 그 뒤의 실적은 읽지 않는다.
 
     Args:
@@ -76,14 +90,19 @@ def estimate_revenue(
         actuals_df: load_actuals 결과.
         target_quarter: 대상 분기 "YYYYQn".
         ratio_rule: RATIO_RULES 중 하나 (기본 DEFAULT_RATIO_RULE).
+        exports_df: aggregate_quarterly에 넣은 월별 수출 표 (ym, region, export_usd). 대상 분기가 3개월 미만일 때
+            "남은 달 채우기" 오차를 범위에 넣는 데만 쓴다. None이면 비율 오차만으로 범위를 잡는다.
 
     Returns:
         forecast dict
             quarter (str), estimate_krw, lower_krw, upper_krw (float | None, 원),
             qoq_change_pct (float | None, 직전 분기 실적 대비 %), ratio_used (float | None),
             months_available (int, 0~3), status ("ok", "no_data", "insufficient_history"),
-            ratio_rule (str, 실제로 적용한 규칙. auto이면 고른 규칙 이름).
-        status가 "ok"가 아니면 숫자 키 5개는 None이다.
+            ratio_rule (str, 실제로 적용한 규칙. auto이면 고른 규칙 이름),
+            band_method ("past_error" | "ratio_range" | None), band_half_width_pct (float | None, h x 100),
+            band_error_count (int, 범위 계산에 쓴 과거 분기 수),
+            ratio_lower_krw, ratio_upper_krw (float | None, 예전 방식 범위, 비교용).
+        status가 "ok"가 아니면 숫자 키는 None이다.
 
     Raises:
         KeyError: 표에 필요한 열이 없을 때 (앞 단계 계약 위반이라 그대로 올린다).
@@ -101,6 +120,11 @@ def estimate_revenue(
         "months_available": 0,
         "status": FORECAST_STATUS_NO_DATA,
         "ratio_rule": ratio_rule,
+        "band_method": None,
+        "band_half_width_pct": None,
+        "band_error_count": 0,
+        "ratio_lower_krw": None,
+        "ratio_upper_krw": None,
     }
     if _quarter_index(target_quarter) is None:
         return result
@@ -136,22 +160,102 @@ def estimate_revenue(
     ratio_used = _apply_ratio_rule(ratios, applied_rule)
     band = [min(ratios), max(ratios), ratio_used]
     estimate_krw = quarter_export_usd * ratio_used * fx_avg
+    ratio_lower_krw = float(quarter_export_usd * min(band) * fx_avg)
+    ratio_upper_krw = float(quarter_export_usd * max(band) * fx_avg)
 
     previous = actuals.loc[actuals["quarter"] == _previous_quarter(target_quarter), "revenue_krw"]
     qoq_change_pct = None
     if len(previous) > 0 and float(previous.iloc[0]) != 0:
         qoq_change_pct = float((estimate_krw / float(previous.iloc[0]) - 1.0) * 100.0)
 
+    past_errors = _past_relative_errors(base, ratio_rule, months_available, exports_df)
+    if len(past_errors) >= BAND_MIN_ERRORS:
+        half_width = _quantile([abs(error) for error in past_errors], BAND_COVERAGE)
+        band_method = BAND_METHOD_PAST_ERROR
+        lower_krw = float(estimate_krw * max(0.0, 1.0 - half_width))
+        upper_krw = float(estimate_krw * (1.0 + half_width))
+        half_width_pct = float(half_width * 100.0)
+    else:
+        band_method = BAND_METHOD_RATIO_RANGE
+        lower_krw, upper_krw, half_width_pct = ratio_lower_krw, ratio_upper_krw, None
+
     result.update(
         estimate_krw=float(estimate_krw),
-        lower_krw=float(quarter_export_usd * min(band) * fx_avg),
-        upper_krw=float(quarter_export_usd * max(band) * fx_avg),
+        lower_krw=lower_krw,
+        upper_krw=upper_krw,
         qoq_change_pct=qoq_change_pct,
         ratio_used=float(ratio_used),
         status=FORECAST_STATUS_OK,
         ratio_rule=applied_rule,
+        band_method=band_method,
+        band_half_width_pct=half_width_pct,
+        band_error_count=len(past_errors),
+        ratio_lower_krw=ratio_lower_krw,
+        ratio_upper_krw=ratio_upper_krw,
     )
     return result
+
+
+def _past_relative_errors(
+    base: pd.DataFrame, ratio_rule: str, months_available: int, exports_df: pd.DataFrame | None
+) -> list[float]:
+    """기준 분기 각각을 그 앞 정보만으로 추정했을 때의 상대 오차(실제/추정 - 1) 목록 (시간순).
+
+    분기 b는 b보다 앞선 분기가 RATIO_WINDOW개 이상 있을 때만 채점한다. b의 적용 비율은 b 앞 RATIO_WINDOW개
+    분기 비율로 구하고, ratio_rule이 auto면 b 앞 분기들만으로 _select_ratio_rule을 다시 돌려 그때 골랐을 규칙을 쓴다.
+    months_available가 3 미만이고 exports_df가 있으면, b의 앞 months_available개월 수출 x 3 / months_available로
+    분기 수출을 채운 오차도 곱해 넣는다(대상 분기와 같은 시점의 오차). 그 분기의 3개월 월별 자료가 없으면 건너뛴다.
+
+    Returns:
+        상대 오차 목록. 채점할 분기가 없으면 빈 목록.
+    """
+    all_ratios = ((base["revenue_krw"] / base["fx_avg"]) / base["export_usd"]).tolist()
+    quarters = base["quarter"].tolist()
+    monthly = _complete_monthly_exports(exports_df) if months_available < MONTHS_PER_QUARTER else None
+    errors = []
+    for index in range(RATIO_WINDOW, len(all_ratios)):
+        rule = _select_ratio_rule(base.iloc[:index]) if ratio_rule == RATIO_RULE_AUTO else ratio_rule
+        estimate_over_actual = _apply_ratio_rule(all_ratios[index - RATIO_WINDOW:index], rule) / all_ratios[index]
+        if monthly is not None:
+            fill = _fill_factor(monthly, quarters[index], months_available)
+            if fill is None:
+                continue
+            estimate_over_actual *= fill
+        errors.append(1.0 / estimate_over_actual - 1.0)
+    return errors
+
+
+def _complete_monthly_exports(exports_df: pd.DataFrame | None) -> pd.Series | None:
+    """두 지역이 모두 있는 달만 남긴 월별 수출 합계 (aggregate_quarterly와 같은 기준). index=ym, 오름차순."""
+    if exports_df is None or len(exports_df) == 0:
+        return None
+    target = exports_df.loc[exports_df["region"].isin(ALLOWED_REGIONS)]
+    region_counts = target.groupby("ym")["region"].nunique()
+    complete_months = region_counts.index[region_counts == len(ALLOWED_REGIONS)]
+    return target.loc[target["ym"].isin(complete_months)].groupby("ym")["export_usd"].sum().sort_index()
+
+
+def _fill_factor(monthly: pd.Series, quarter: str, months_available: int) -> float | None:
+    """분기 앞 months_available개월 수출로 채운 분기 수출 ÷ 실제 3개월 수출. 3개월이 다 없으면 None."""
+    in_quarter = monthly.loc[[ym for ym in monthly.index if _quarter_of_ym(ym) == quarter]]
+    if len(in_quarter) != MONTHS_PER_QUARTER or float(in_quarter.sum()) <= 0:
+        return None
+    filled = float(in_quarter.iloc[:months_available].sum()) * MONTHS_PER_QUARTER / months_available
+    return filled / float(in_quarter.sum())
+
+
+def _quarter_of_ym(ym: str) -> str:
+    period = pd.Period(ym, freq="M")
+    return f"{period.year}Q{period.quarter}"
+
+
+def _quantile(values: list[float], q: float) -> float:
+    """선형 보간 분위수 (numpy.quantile 기본 방식과 같음). values는 비어 있지 않아야 한다."""
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * q
+    low = math.floor(position)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
 def _select_ratio_rule(base: pd.DataFrame) -> str:
