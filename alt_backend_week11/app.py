@@ -211,7 +211,7 @@ def _show_forecast_metrics(facts: dict) -> None:
         facts["estimate"],
         help="최근 4개 분기의 '매출 ÷ 원화 환산 수출' 비율 평균을 이번 분기 수출에 곱해 추정했습니다.",
     )
-    col2.metric("예상 범위", facts["range"], help="최근 4개 분기 비율의 최솟값과 최댓값을 적용한 범위입니다.")
+    col2.metric("예상 범위", facts["range"], help="같은 방식으로 과거 분기를 추정했을 때 오차의 60%가 들어온 폭을 중앙값 양쪽에 적용한 범위입니다. 반영된 수출 개월이 적을수록 넓어집니다.")
     col3.metric("직전 분기 대비", facts["qoq"], help="직전 분기 확정 매출과 비교한 예상 매출의 변화율입니다.")
     col4.metric(
         "반영된 수출 개월",
