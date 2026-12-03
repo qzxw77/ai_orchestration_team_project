@@ -1,0 +1,10 @@
+# ALT (alt) runtime. Python 3.11+ required.
+# Versions are pinned until the final demo (2026-12-22).
+# To change a version: update this file, then rerun pytest and the app.
+pandas==3.0.6
+requests==2.34.2
+python-dotenv==1.2.4
+anthropic==2.5.0
+streamlit==1.66.1
+altair==6.3.0
+pytest==9.1.1
