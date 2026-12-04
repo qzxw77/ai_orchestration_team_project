@@ -618,21 +618,37 @@ def export_conversion(forecast_result: dict | None) -> dict:
     }
 
 
-def reports_display_table(table: pd.DataFrame, krw_per_export_usd: float | None = None) -> pd.DataFrame:
+def reports_display_table(
+    table: pd.DataFrame, krw_per_export_usd: float | None = None, consensus_history: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """선택된 리포트 표를 화면용 문자열 표로 바꾼다 (원문은 URL 문자열 그대로, 화면이 링크로 보여 준다).
 
     Args:
         table: select_reports 결과.
         krw_per_export_usd: export_conversion의 계수. 주면 '수출 환산(억 달러)' 열을 매출 추정 뒤에 더한다.
+        consensus_history: run_consensus 결과의 history. 주면 '발간일 컨센서스', '컨센 대비' 열을 더한다
+            (리포트 발간일 이전 최신 컨센서스와 비교: 같은 시점끼리 비교).
 
     Returns:
-        열이 증권사, 발간일, 매출 추정(조 원), [수출 환산(억 달러)], 핵심 포인트, 원문인 새 DataFrame.
+        열이 증권사, 발간일, 매출 추정(조 원), [발간일 컨센서스(조 원), 컨센 대비], [수출 환산(억 달러)],
+        핵심 포인트, 원문인 새 DataFrame.
     """
     columns = {
         "증권사": table["broker"].astype(str),
         "발간일": table["published_date"].astype(str),
         "매출 추정(조 원)": table["report_revenue_krw"].map(lambda value: _number_text(value / KRW_PER_TRILLION, 1)),
     }
+    if consensus_history is not None:
+        matched = [
+            _consensus_as_of(consensus_history, date) for date in table["published_date"].astype(str)
+        ]
+        columns["발간일 컨센서스(조 원)"] = [
+            _number_text(value / KRW_PER_TRILLION, 1) if value is not None else "-" for value in matched
+        ]
+        columns["컨센 대비"] = [
+            _pct_text((revenue / value - 1) * 100) if value else "-"
+            for revenue, value in zip(table["report_revenue_krw"], matched)
+        ]
     if isinstance(krw_per_export_usd, (int, float)) and krw_per_export_usd > 0:
         columns["수출 환산(억 달러)"] = table["report_revenue_krw"].map(
             lambda value: _number_text(value / krw_per_export_usd / USD_PER_100M, 1)
@@ -684,7 +700,7 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
     """리포트 비교의 핵심을 개조식 항목으로 정리한다 (화면 표시용 문자열, 숫자는 표시 도우미로만 만든다).
 
     Returns:
-        항목 문자열 목록 (최대 4개). 리포트가 없으면 빈 목록.
+        항목 문자열 목록 (최대 5개). 리포트가 없으면 빈 목록.
     """
     table, summary = reports_view["table"], reports_view["summary"]
     if summary["status"] != "ok":
@@ -698,6 +714,19 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
     ]
     spread = (summary["max_krw"] - summary["min_krw"]) / summary["mean_krw"] * 100
     items.append(f"증권사 간 추정 차이(최고-최저) 평균 대비 {spread:.1f}%p")
+    if consensus_view is not None and len(consensus_view["history"]) > 0:
+        matched = [
+            (record["report_revenue_krw"], _consensus_as_of(consensus_view["history"], record["published_date"]))
+            for record in records
+        ]
+        compared = [(revenue, value) for revenue, value in matched if value]
+        if compared:
+            above = sum(1 for revenue, value in compared if revenue > value)
+            mean_gap = sum((revenue / value - 1) * 100 for revenue, value in compared) / len(compared)
+            items.append(
+                f"발간일 컨센서스 대비: {len(compared)}건 중 {above}건 상회 · 평균 {_pct_text(mean_gap)} "
+                f"→ 증권사 최신 추정이 컨센서스보다 {'높은 쪽' if mean_gap > 0 else '낮은 쪽'}"
+            )
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
         gap = (summary["mean_krw"] / consensus["consensus_revenue_krw"] - 1) * 100
@@ -716,6 +745,105 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
             f"리포트 범위 {'안' if inside else '밖'}"
         )
     return items
+
+
+def _consensus_as_of(history: pd.DataFrame, date: str) -> float | None:
+    """컨센서스 기록에서 date 이전(같은 날 포함) 최신 컨센서스 금액을 찾는다.
+
+    Returns:
+        원 단위 float. 그 전 기록이 없으면 None.
+    """
+    rows = history.loc[history["consensus_date"].astype(str) <= str(date)]
+    if len(rows) == 0:
+        return None
+    return float(rows.sort_values("consensus_date", kind="stable")["consensus_revenue_krw"].iloc[-1])
+
+
+def consensus_timeline_table(
+    consensus_view: dict | None, reports_view: dict | None, forecast_result: dict | None
+) -> pd.DataFrame:
+    """대상 분기의 컨센서스 추이, 증권사 리포트 발간 시점 추정, 알트 추정을 날짜 축 한 표로 모은다 (화면 차트용).
+
+    Returns:
+        열이 kind("컨센서스", "증권사", "알트 추정"), name, date(str "YYYY-MM-DD"), revenue_trillion(float)인 새 DataFrame.
+        알트 추정은 첫 날짜와 예측 실행일 두 점(가로선)으로 넣는다. 날짜 오름차순.
+    """
+    rows: list[dict] = []
+    if consensus_view is not None:
+        history = consensus_view["history"].to_dict("records")
+        for record in history:
+            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
+                         "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
+        as_of = str(consensus_view.get("as_of"))
+        if history and as_of > str(history[-1]["consensus_date"]):  # 마지막 값이 예측 실행일까지 유지됨을 선으로 보여 준다
+            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": as_of,
+                         "revenue_trillion": float(history[-1]["consensus_revenue_krw"]) / KRW_PER_TRILLION})
+    if reports_view is not None:
+        for record in reports_view["table"].to_dict("records"):
+            rows.append({"kind": "증권사", "name": str(record["broker"]), "date": str(record["published_date"]),
+                         "revenue_trillion": float(record["report_revenue_krw"]) / KRW_PER_TRILLION})
+    if rows and isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
+        estimate = forecast_result["forecast"]["estimate_krw"] / KRW_PER_TRILLION
+        first = min(row["date"] for row in rows)
+        for when in (first, str(forecast_result.get("as_of", first))):
+            rows.append({"kind": "알트 추정", "name": "알트 추정", "date": when, "revenue_trillion": float(estimate)})
+    table = pd.DataFrame(rows, columns=["kind", "name", "date", "revenue_trillion"])
+    return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
+
+
+def quarter_track_table(forecast_result: dict | None, data_dir: Path = DEFAULT_DATA_DIR) -> pd.DataFrame:
+    """과거 분기의 실제 매출, 알트 추정(3개월 수출 반영 시점), 실적 발표 전 마지막 컨센서스를 한 표로 모은다.
+
+    알트 추정은 estimate_revenue를 분기마다 다시 불러 구한다 (대상 분기와 그 뒤 실적은 쓰지 않음).
+    컨센서스는 consensus.csv에서 그 분기 실적 발표일 전날까지의 최신 값 (없으면 NaN). 파일이 없으면 컨센서스 없이 만든다.
+
+    Returns:
+        열이 quarter, actual_trillion, alt_trillion, consensus_trillion(float, 없으면 NaN)인 새 DataFrame.
+        예측 대상 분기(아직 실적 없음)는 actual이 NaN인 마지막 행. 예측 결과가 없으면 0행.
+    """
+    columns = ["quarter", "actual_trillion", "alt_trillion", "consensus_trillion"]
+    if not isinstance(forecast_result, dict) or forecast_result.get("quarterly") is None:
+        return pd.DataFrame(columns=columns)
+    quarterly, actuals = forecast_result["quarterly"], forecast_result["actuals"]
+    try:
+        consensus = data_loader.load_consensus(str(_paths(data_dir)["consensus"]))
+    except (FileNotFoundError, ValueError):
+        consensus = None
+    rows: list[dict] = []
+    for record in actuals.to_dict("records"):
+        quarter = record["quarter"]
+        forecast = forecaster.estimate_revenue(quarterly, actuals, quarter, exports_df=forecast_result.get("exports"))
+        if forecast["status"] != forecaster.FORECAST_STATUS_OK or forecast["months_available"] != 3:
+            continue
+        cutoff = _shift_date(str(record["announced_date"]), -1)
+        rows.append({
+            "quarter": quarter,
+            "actual_trillion": float(record["revenue_krw"]) / KRW_PER_TRILLION,
+            "alt_trillion": forecast["estimate_krw"] / KRW_PER_TRILLION,
+            "consensus_trillion": _quarter_consensus(consensus, quarter, cutoff),
+        })
+    target = forecast_result.get("forecast") or {}
+    if forecast_result.get("status") == forecaster.FORECAST_STATUS_OK and target.get("quarter") not in set(actuals["quarter"]):
+        rows.append({
+            "quarter": target["quarter"],
+            "actual_trillion": float("nan"),
+            "alt_trillion": target["estimate_krw"] / KRW_PER_TRILLION,
+            "consensus_trillion": _quarter_consensus(consensus, target["quarter"], str(forecast_result.get("as_of"))),
+        })
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _quarter_consensus(consensus: pd.DataFrame | None, quarter: str, cutoff: str) -> float:
+    """consensus 표에서 분기의 cutoff 이전 최신 컨센서스(조 원)를 찾는다. 없으면 NaN."""
+    if consensus is None:
+        return float("nan")
+    value = _consensus_as_of(consensus.loc[consensus["quarter"] == quarter], cutoff)
+    return float("nan") if value is None else value / KRW_PER_TRILLION
+
+
+def _shift_date(text: str, days: int) -> str:
+    """'YYYY-MM-DD'에서 days일 이동한 날짜 문자열."""
+    return date.fromordinal(date.fromisoformat(text).toordinal() + days).isoformat()
 
 
 def export_text(value_usd: object) -> str:

@@ -231,7 +231,7 @@ def _show_forecast_metrics(facts: dict) -> None:
         "반영된 수출 개월",
         facts["months"],
         help="- 이번 분기 3개월 중 수출 자료가 공표된 개월 수\n"
-        "- 미공표 달: 지금까지의 월평균으로 3개월치 추정 (예: 10~11월 합계 80억 달러 → 80 ÷ 2 × 3 = 120억 달러)\n"
+        "- 미공표 달: 지금까지의 월평균으로 3개월치 추정 (예: 10\\~11월 합계 80억 달러 → 80 ÷ 2 × 3 = 120억 달러)\n"
         "- 반영된 달이 적을수록 불확실성 증가",
     )
     st.markdown(f"- 최근 월 수출 이상치 판정: **{facts['anomaly']}**\n- 직전 분기 가이던스와 방향 비교: **{facts['consistency']}**")
@@ -283,17 +283,54 @@ def render_consensus(result: dict | None) -> None:
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("알트 추정", facts["estimate"], help=f"- 예상 범위: {facts['range']}")
-    col2.metric("매출 컨센서스", facts["consensus"], help=f"- 기준일: {facts['consensus_date']}\n- 출처: {facts['source']}")
+    col2.metric(
+        f"매출 컨센서스 ({facts['consensus_date'][5:].replace('-', '/')})",
+        facts["consensus"],
+        help=f"- 기준일: {facts['consensus_date']} (예측 실행일 이전 최신 값)\n- 출처: {facts['source']}",
+    )
     col3.metric("괴리율 (알트 ÷ 컨센 - 1)", facts["gap"])
-    col4.metric("판정", facts["verdict"], help="- 점 비교가 아닌 알트 예상 범위(하한~상한) 기준 판정\n- 경계값은 부합")
+    col4.metric("판정", facts["verdict"], help="- 점 비교가 아닌 알트 예상 범위(하한\\~상한) 기준 판정\n- 경계값은 부합")
     lines = [f"- 판정 근거: {_VERDICT_NOTES.get(facts['verdict'], facts['verdict'])}"]
     if comparison["wide_band"]:
         lines.append(f"- 주의: 예상 범위 폭 {facts['band_width']} (기준 30%p 초과) → 판정 확신 낮음")
     lines.append(f"- 출처: {facts['source']} · 기준일 {facts['consensus_date']} · 판정 대상은 주가가 아닌 매출")
     st.markdown("\n".join(lines))
     _show_consensus_band(view, result)
+    _show_quarter_track(result)
     with st.expander("컨센서스 기록 (예측 실행일 이전)"):
         st.dataframe(backend.consensus_display_table(view["history"]), hide_index=True)
+
+
+def _show_quarter_track(result: dict) -> None:
+    """과거 분기의 실제 매출, 알트 추정, 발표 전 컨센서스를 한 그래프로 보여 준다 (발표자료 Should 항목)."""
+    track = backend.quarter_track_table(result)
+    if len(track) == 0:
+        return
+    st.markdown("**분기별 실제 매출 · 알트 추정 · 컨센서스**")
+    long = track.melt("quarter", var_name="series", value_name="trillion").dropna()
+    labels = {"actual_trillion": "실제 매출", "alt_trillion": "알트 추정(3개월 반영)", "consensus_trillion": "컨센서스(발표 전)"}
+    long["series"] = long["series"].map(labels)
+    chart = (
+        alt.Chart(long)
+        .mark_line(point=True)
+        .encode(
+            x=alt.X("quarter:O", title="분기"),
+            y=alt.Y("trillion:Q", title="매출 (조 원)"),
+            color=alt.Color(
+                "series:N",
+                title=None,
+                scale=alt.Scale(domain=list(labels.values()), range=["#333333", "#4C78A8", "#E45756"]),
+            ),
+            tooltip=[alt.Tooltip("quarter:O", title="분기"), alt.Tooltip("series:N", title="구분"),
+                     alt.Tooltip("trillion:Q", title="조 원", format=",.1f")],
+        )
+        .properties(height=300)
+    )
+    st.altair_chart(chart, use_container_width=True)
+    st.caption(
+        "- 컨센서스: FnGuide 연간(FY1) 컨센서스 − 1\\~3분기 실적 → 4분기만 정확히 환산 가능 (1\\~3분기는 표시 안 함)\n"
+        "- 마지막 분기: 실적 발표 전, 알트 추정은 현재 반영 개월 기준"
+    )
 
 
 def _load_consensus_view(result: dict, show_errors: bool) -> dict | None:
@@ -401,12 +438,40 @@ def render_reports(result: dict | None) -> None:
             st.markdown("\n".join(f"- {item}" for item in highlights))
 
     _show_reports_chart(backend.revenue_comparison_table(view, consensus_view, result))
+    _show_reports_timeline(backend.consensus_timeline_table(consensus_view, view, result))
     st.dataframe(
-        backend.reports_display_table(view["table"], export["krw_per_export_usd"]),
+        backend.reports_display_table(
+            view["table"],
+            export["krw_per_export_usd"],
+            consensus_view["history"] if consensus_view is not None else None,
+        ),
         hide_index=True,
         column_config={"원문": st.column_config.LinkColumn("원문", display_text="링크")},
     )
     st.caption("- 핵심 포인트: 팀이 직접 요약한 한 줄 · 원문은 링크로만 연결 · 투자의견, 목표주가 미표시")
+
+
+def _show_reports_timeline(table: object) -> None:
+    """컨센서스 추이(선) 위에 증권사 리포트 발간 시점 추정(점)과 알트 추정(점선)을 날짜 축으로 그린다."""
+    if len(table) == 0:
+        return
+    st.markdown("**컨센서스 추이 vs 리포트 발간 시점 추정**")
+    base = alt.Chart(table).encode(
+        x=alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d")),
+        y=alt.Y("revenue_trillion:Q", title="분기 매출 (조 원)", scale=alt.Scale(zero=False)),
+        tooltip=[alt.Tooltip("name:N", title="이름"), alt.Tooltip("date:T", title="날짜", format="%Y-%m-%d"),
+                 alt.Tooltip("revenue_trillion:Q", title="조 원", format=",.1f")],
+    )
+    consensus = base.transform_filter(alt.datum.kind == "컨센서스").mark_line(
+        interpolate="step-after", color="#E45756", point=True
+    )
+    reports = base.transform_filter(alt.datum.kind == "증권사").mark_circle(size=160, color="#7F7F7F")
+    labels = base.transform_filter(alt.datum.kind == "증권사").mark_text(dx=8, align="left", fontSize=11).encode(
+        text="name:N"
+    )
+    alt_line = base.transform_filter(alt.datum.kind == "알트 추정").mark_line(strokeDash=[6, 4], color="#4C78A8")
+    st.altair_chart((consensus + reports + labels + alt_line).properties(height=300), use_container_width=True)
+    st.caption("- 빨간 선: 매출 컨센서스 추이 · 회색 점: 증권사 리포트 추정 · 파란 점선: 알트 추정")
 
 
 def _show_reports_chart(table: object) -> None:
