@@ -32,9 +32,9 @@ SK하이닉스 분기 매출 나우캐스팅 백엔드(10주차 통합본)에 St
 | 구역 | app.py 함수 | 화면 | 담당 |
 |---|---|---|---|
 | A. 업로드와 입력 방어 | `load_upload()` | 업로드 창, 업로드 전 안내(필요한 열 표), 반영 결과 한 줄, 처리할 수 없는 CSV의 원인과 고치는 방법 | 조현모 |
-| B. 매출 예측 | `render_forecast(upload)` | 사이드바 대상 분기 선택과 '최신 자료로 다시 예측' 버튼, 지표 4개(예상 매출, 예상 범위, 직전 분기 대비, 반영된 수출 개월), 이상치와 가이던스 판정 | 신동훈 |
+| B. 매출 예측 | `render_forecast(upload)` | 사이드바 대상 분기 선택과 '최신 자료로 다시 예측' 버튼, 분기별 컨센서스(E) 적용 및 확정 실적(A) 비교, 자료 관리 expander(수동 컨센서스 입력 및 네이버 미리보기·저장·유형별 삭제) | 신동훈 |
 | C. 수출 현황 | `render_exports(upload)` | 지표 4개(올린 행, 정제 후 반영된 행, 새로 추가된 행, 기존 행 갱신), 사이드바 차트 기간과 지역 선택, 이천시와 청주시 월별 선 그래프 | 신해성(차트), 조현모(업로드 지표) |
-| D. 브리프와 상세 표 | `render_details(upload, result)` | 요약 브리프, 탭 4개(정제된 수출 자료, 분기 집계, 예측 이력, 올린 원본 CSV) | 이다현 |
+| D. 브리프와 상세 표 | `render_details(upload, result)` | 요약 브리프와 LLM 상태·fallback 표시, 탭 4개(정제된 수출 자료, 분기 집계, 예측 이력, 올린 원본 CSV) | 이다현 |
 | 골격과 통합 | 페이지 머리, 실행 순서 | 화면 골격, PR 머지, 문서 | 강민규 |
 
 ## 과제 요구사항 대응
@@ -44,6 +44,7 @@ SK하이닉스 분기 매출 나우캐스팅 백엔드(10주차 통합본)에 St
 | `st.file_uploader`로 CSV 업로드, 업로드 전 안내 후 `st.stop()` | A `load_upload()` |
 | cp949 파일도 오류 없이 처리 (seek(0) 재시도) | `backend.read_uploaded_csv`를 A에서 호출 |
 | 데이터 가공은 backend 함수 호출로만 | app.py에 pandas import 없음 (아래 'UI와 백엔드의 분리') |
+| 분기별 컨센서스·확정 실적 조회, 유형별 비교 표시 | B의 backend 저장소 wrapper, 자료 관리 `st.form`, `backend.run_forecast(..., consensus=...)`, 기존 예측에 대한 별도 actual 비교 |
 | 사이드바 필터 1개 이상, 즉시 반영 | 대상 분기(B), 차트 기간과 지역(C) |
 | `st.metric` 2개 이상, 차트 1개 이상, `st.dataframe` 원본 표 | 지표 8개(B 4개, C 4개), 월별 선 그래프(C), '올린 원본 CSV' 탭(D) |
 | `st.session_state` 사용과 설명 | 아래 'session_state 사용' |
@@ -57,19 +58,37 @@ SK하이닉스 분기 매출 나우캐스팅 백엔드(10주차 통합본)에 St
 | `read_uploaded_csv` | 업로드 파일을 UTF-8, 실패하면 cp949로 읽기 |
 | `import_exports` | 정제해서 저장된 수출 자료와 합치고 저장. 이번 업로드에서 추가된 행과 기존 키를 갱신한 행 수를 반환 |
 | `list_target_quarters`, `default_target_quarter` | 분기 선택 목록과 기본 분기 |
-| `run_forecast` | 대상 분기 매출 추정, 이상치 판정, 브리프 |
+| `run_forecast` | 대상 분기 매출 추정, 이상치 판정, 브리프 및 컨센서스 비교 |
+| `list_consensus_records`, 유형별 get/save/delete 함수 | 분기별 컨센서스와 확정 실적 JSON 저장소 조회·관리 |
+| `fetch_naver_consensus` | 선택 분기의 네이버 원문 E/A 행을 한 번 수집해 반환. 저장은 UI에서 사용자가 확인한 뒤 별도 수행 |
+| `build_brief_facts`, `build_actual_comparison_facts` 결과 | ALT/컨센서스·확정 실적 비교를 위한 표시용 문자열. actual 비교 문장은 Python에서 생성 |
 | `exports_chart_table` | 이천시, 청주시 월별 수출 차트용 표(억 달러) |
 | `exports_display_table`, `quarterly_display_table`, `history_display_table` | 화면 표시용 표 |
 
 ## session_state 사용
 
-Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 처음부터 다시 실행하므로, 일반 변수만 쓰면 같은 CSV를 매번 다시 정제해 `data/exports.csv`에 저장하고 예측도 매번 다시 실행합니다(예측 이력 기록과, 키가 있으면 LLM 호출까지 반복). 그래서 처리한 업로드 결과와 예측 결과를 `st.session_state`에 보관하고, 새 파일이 올라오거나 분기를 바꿀 때만 다시 계산합니다. 모든 키는 `if "키" not in st.session_state:` 관용구로 세션에서 처음 한 번만 초기화합니다.
+Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 다시 실행하므로, 처리한 업로드 결과와 예측 결과를 `st.session_state`에 보관합니다. 저장된 컨센서스는 세션 상태가 아니라 로컬 JSON에서 매 실행마다 조회해 새 세션과 앱 재실행 뒤에도 적용합니다. 새 파일, 대상 분기, 비교에 영향을 주는 컨센서스 내용이 바뀌거나 '최신 자료로 다시 예측'을 누를 때 예측을 다시 계산합니다. 출처·확인일 등 표시 정보만 바뀐 경우에는 화면에 최신 값을 표시하되 예측과 LLM을 다시 호출하지 않습니다. 차트 필터 변경과 동일 내용 재저장도 예측을 다시 실행하지 않습니다.
 
 | 키 | 구역 | 담는 값 | 쓰는 이유 |
 |---|---|---|---|
 | `upload_key`, `upload_result` | A | 마지막으로 처리한 파일의 (이름, 크기)와 정제 결과 | 같은 파일이면 다시 정제, 저장하지 않음 |
-| `forecast_cache_key`, `forecast_result` | B | 마지막으로 예측한 (업로드, 분기)와 예측 결과 | 같은 업로드, 같은 분기면 다시 예측하지 않음. data 폴더 파일을 바꿨을 때는 '최신 자료로 다시 예측' 버튼으로 새로 실행 |
+| `forecast_consensus_manage_quarter`, `forecast_consensus_editor_quarter` 및 폼 위젯 키 | B | 관리 대상 분기와 해당 분기의 편집 상태 | 분기 전환 시 저장된 값 또는 빈 입력으로 폼을 초기화하고, 잘못된 제출은 저장된 값을 보존 |
+| `forecast_cache_key`, `forecast_result` | B | 마지막 예측의 (업로드, 대상 분기, 종목·분기·원화 금액·회계 기준·추정치 여부)와 결과 | 비교 입력이 같으면 재예측·LLM 재호출을 하지 않음. 출처 메타데이터는 매 실행 시 저장소에서 최신 상태로 읽음 |
 | `exports_months`, `exports_regions` | C | 사이드바 차트 기간과 고른 지역 (위젯 key) | 처음 기본값을 정하고, 자료에 없는 지역이 선택에 남지 않게 정리 |
+
+## 분기별 컨센서스 자료 관리
+
+- 일반 조회에서는 선택한 분기의 SK하이닉스(000660) 자료만 `data/consensus_store.json`에서 조회합니다. 자료가 없으면 그 분기의 컨센서스를 사용하지 않고 기존 ALT 예측을 수행합니다. 다른 분기의 자료를 대신 쓰지 않습니다.
+- 수동 입력은 컨센서스(E)로만 등록합니다. 확정 실적(A)은 원문에서 불러와 확인 후 저장하며, 자료 유형을 사용자가 뒤집을 수 없습니다. 같은 종목·분기에 E와 A가 공존하고, 수정·삭제도 자료 유형별로 분리됩니다.
+- 저장 경로는 backend 데이터 디렉터리 아래의 `consensus_store.json`입니다. 기본 위치는 `alt_backend_week11/data/consensus_store.json`이며, `ALT_DATA_DIR` 환경변수를 지정하면 그 데이터 디렉터리를 사용합니다. 실제 저장 파일은 `.gitignore` 대상입니다.
+- 이 JSON 저장소와 expander는 **로컬 단일 작성자 MVP 편의 기능**입니다. 로그인이나 관리자 권한을 제공하지 않으며, 동시 작성자 간 쓰기 조정도 보장하지 않습니다. expander는 보안 경계가 아닙니다.
+- 저장 JSON이 손상되거나 지원하지 않는 스키마이면 앱은 오류를 안내하고 해당 컨센서스 비교를 생략하지만 ALT 예측은 계속합니다. 손상 파일을 빈 저장소로 취급하거나 자동 덮어쓰지 않습니다. 파일을 백업한 뒤 복구하거나 관리자에게 확인하세요.
+- **네이버에서 불러오기**는 관리 대상 분기의 분기 매출 (E) 또는 (A) 행을 자료 유형과 함께 미리보기로 가져옵니다. 미리보기만으로 저장값·현재 비교·예측은 바뀌지 않으며, **이 자료 저장**을 눌러야 기존 검증과 JSON 저장소를 통해 해당 유형으로 반영됩니다. actual은 `data/actuals.csv`에 쓰지 않고 기존 ALT 예측과 별도 비교합니다. 수집에 실패하면 기존 저장값과 예측은 유지되고 수동 컨센서스 입력을 계속 사용할 수 있습니다.
+- 수집은 `hynix_nowcast/consensus_fetcher.py`가 관찰된 네이버 페이지 구조에서 수행합니다. 기본 `requirements.txt`에는 브라우저 의존성이 없으므로, 프로젝트 가상환경에 `pip install -r requirements-consensus-fetcher.txt`를 실행해야 합니다. 현재 검증한 실행 조건은 Playwright 1.65.3과 시스템 Google Chrome이며, 수집할 때 로컬 Chrome 창이 열립니다. 앱 import와 수동 입력은 Playwright 없이도 동작합니다.
+- 네이버 표에서 자료 기준일을 확인할 수 없는 경우 `source_as_of`는 `None`으로 저장하고 화면에는 **확인 불가**로 표시합니다. 수집 시각은 별도 정보이며 자료 기준일을 대신하지 않습니다.
+- 저장소 schema v1 레코드는 검증 후 consensus로만 해석하며 읽기만으로 원본 파일을 재작성하지 않습니다. v2에서는 `data_type`과 원문 A/E 표시를 보존해 같은 분기의 E/A를 별도 저장합니다.
+- 실제 확정치 비교는 이미 계산된 ALT 예측을 재사용하며 모델 입력이나 예측 캐시를 바꾸지 않습니다. 예측 오차율과 과대·과소 판정은 Python `Decimal`로 계산하며, 과거 분기를 현재 자료로 다시 계산한 경우에는 **사후 재계산**으로 표시합니다. 기존 예측 이력에서 시점 근거가 없는 행은 **시점 확인 불가**로 남깁니다.
+- 자동 수집은 접근 제한·캡차를 우회하지 않고, 무한 재시도도 하지 않습니다. 수집이 안 되면 해당 분기의 실제 자료를 확인해 수동 등록하세요. headless 브라우저 및 서버 배포 환경은 검증되지 않았습니다. 자동 웹 탐색으로 자료 기준일이나 시장 해설을 보충하지 않습니다.
 
 ## 검증, 과정 기록, 알려진 문제
 
@@ -84,11 +103,12 @@ Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 �
 |---|---|
 | `app.py` | Streamlit 화면 (이번 주 작성) |
 | `backend.py` | 백엔드 통합 파일. 10주차 `main.py`에서 이름만 바꿈 |
-| `hynix_nowcast/` | 수집, 정제, 예측, LLM 모듈 |
+| `hynix_nowcast/` | 수집기, 정제, 예측, LLM, 컨센서스 저장·브라우저 조회 모듈 |
 | `prompts/` | LLM 프롬프트 |
-| `data/` | `actuals.csv`, `transcripts/`. 실행하면 `exports.csv`, `fx.csv`, `forecasts.csv`, `raw_exports_last.csv`가 생기며 커밋하지 않음 |
+| `data/` | `actuals.csv`, `transcripts/`. 실행하면 `exports.csv`, `fx.csv`, `forecasts.csv`, `raw_exports_last.csv`, `consensus_store.json`가 생기며 커밋하지 않음 |
 | `samples/` | 수동 검증용 CSV |
 | `requirements.txt` | 라이브러리 목록 (streamlit 포함) |
+| `requirements-consensus-fetcher.txt` | 선택 기능인 네이버 브라우저 수집용 Playwright 의존성 |
 | `.env.example` | API 키 양식 (값은 비워 둠) |
 
 ---
@@ -107,7 +127,7 @@ Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 �
 | `hynix_nowcast/data_loader.py` | fetch_regional_exports(관세청), fetch_fx_rates(ECOS), load_actuals |
 | `hynix_nowcast/preprocess.py` | clean_exports, upsert_records, aggregate_quarterly |
 | `hynix_nowcast/forecaster.py` | estimate_revenue, detect_anomaly, compare_guidance |
-| `hynix_nowcast/llm_module.py` | extract_guidance, generate_brief (LLM 호출은 `_call_llm` 한 곳) |
+| `hynix_nowcast/llm_module.py` | `extract_guidance`, `generate_brief`. 실제 Claude SDK 호출은 `_call_real_with_metadata()`에 모여 있으며, 가이던스는 문자열 반환 경로를, 브리프는 메타데이터 포함 반환 경로를 사용 |
 | `prompts/guidance_extraction.txt` | 컨콜 가이던스 추출 지시문 |
 | `prompts/brief_generation.txt` | 개인투자자용 브리프 작성 지시문 |
 | `data/actuals.csv` | 분기 확정 매출 (2024Q1~2026Q3) |
@@ -133,7 +153,7 @@ Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 �
 
 - 관세청 요청 수 = 시도 2개(경기도, 충청북도) x 12개월 구간 수입니다. 실행이 끝나면 `API 호출: 관세청 n회, ECOS m회`가 출력됩니다.
 - LLM은 키가 있을 때만 실행마다 최대 2번(브리프 1번, 컨콜 파일이 있으면 가이던스 1번) 부릅니다.
-- 실행하면 `data/`에 exports.csv, fx.csv, forecasts.csv, raw_exports_last.csv(마지막으로 받은 관세청 원자료)가 생기고, 같은 날 다시 실행하면 그날 예측 이력은 덮어씁니다.
+- 실행하면 `data/`에 exports.csv, fx.csv, forecasts.csv, raw_exports_last.csv(마지막으로 받은 관세청 원자료)가 생깁니다. 예측 이력은 계산마다 새 행으로 추가되어 같은 날짜의 기존 기록을 덮어쓰지 않습니다. `calculated_at`은 UTC 시간대가 포함된 계산 시각이며, 과거 이력의 계산 시점은 알 수 없는 상태로 표시합니다.
 - 터미널 출력은 수출은 억 달러, 매출은 조 원, 환율은 소수 둘째 자리로 보여 줍니다. 계산과 CSV는 달러, 원 단위 숫자 그대로이고, 화면(app.py)에서도 `quarterly_display_table`, `history_display_table`, `exports_display_table`로 같은 표기를 쓸 수 있습니다.
 
 | 키 | 받는 곳 | 없을 때 |
@@ -141,8 +161,9 @@ Streamlit은 사이드바 필터를 하나만 움직여도 `app.py` 전체를 �
 | `CUSTOMS_API_KEY` | 공공데이터포털 "관세청_시군구별 품목별 수출입실적" 활용신청 후 일반 인증키(Decoding) | 수출 갱신을 건너뛰고 경고 |
 | `ECOS_API_KEY` | 한국은행 ECOS Open API 인증키 | 환율 갱신을 건너뛰고 경고 |
 | `ANTHROPIC_API_KEY` | 13주차에 지급받는 키 | LLM은 mock으로 응답(문장 앞 `[MOCK]`) |
+| `CLAUDE_MODEL_NAME` | 선택한 Anthropic 모델 ID | `claude-sonnet-5-5` 사용 |
 
-키가 있으면 실제 Claude API(`claude-sonnet-5-5`)를 부릅니다. 호출이 실패하면 `경고: LLM 호출 실패: ...`가 출력되고, 브리프는 정해진 문장 틀로, 가이던스는 parse_error로 이어집니다.
+`ANTHROPIC_API_KEY`가 있으면 실제 Claude API를 부릅니다. 모델명은 `CLAUDE_MODEL_NAME`으로 바꿀 수 있으며, 지원 여부는 실제 API 호출 전까지 검증되지 않습니다. 호출이 실패하면 자격 증명이나 원문 오류를 노출하지 않는 안내 메시지를 출력하고, 브리프는 정해진 문장 틀로, 가이던스는 parse_error로 이어집니다.
 
 ### 데이터 파일
 

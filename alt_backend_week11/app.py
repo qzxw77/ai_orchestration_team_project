@@ -15,10 +15,14 @@
    (같은 key가 두 번 그려지면 DuplicateWidgetID 오류가 난다)
 """
 
+from datetime import date
+from urllib.parse import urlsplit
+
 import altair as alt
 import streamlit as st
 
 import backend
+from hynix_nowcast.consensus_store import ConsensusStoreError
 
 st.set_page_config(page_title="알트(ALT) 대시보드", layout="wide")
 st.title("알트(ALT): SK하이닉스 분기 매출 나우캐스팅")
@@ -137,7 +141,8 @@ def render_forecast(upload: dict) -> dict | None:
     구현 메모:
         - 사이드바 selectbox로 대상 분기를 고른다. 목록은 backend.list_target_quarters(),
           기본값은 backend.default_target_quarter()이다.
-        - session_state의 forecast_cache_key, forecast_result에 마지막으로 실행한 (업로드 key, 분기)와 결과를 둔다.
+        - session_state의 forecast_cache_key, forecast_result에 마지막으로 실행한
+          (업로드 key, 분기, 적용된 컨센서스 내용)과 결과를 둔다.
           다른 구역의 위젯을 움직여도 스크립트 전체가 다시 실행되는데, 그때마다 run_forecast를 다시 불러
           data/forecasts.csv에 같은 기록이 쌓이고 LLM을 다시 부르지 않기 위해서다.
         - 예측할 수 없는 분기(status가 "ok"가 아님)는 숫자 대신 result["brief"]의 안내 문장을 보여 준다.
@@ -151,31 +156,49 @@ def render_forecast(upload: dict) -> dict | None:
         st.session_state.forecast_result = None
 
     quarter = _select_forecast_quarter()
+    store_error = _render_consensus_manager(quarter)
+    try:
+        consensus = backend.get_consensus_record(quarter)
+        actual = backend.get_actual_record(quarter)
+    except ConsensusStoreError as exc:
+        consensus = None
+        actual = None
+        store_error = store_error or str(exc)
+    if store_error:
+        st.warning(
+            f"컨센서스 저장소를 읽지 못해 비교를 생략합니다. ALT 예측은 계속합니다. {store_error}"
+        )
     refresh = st.sidebar.button(
         "최신 자료로 다시 예측",
         key="forecast_refresh",
         help="data 폴더의 확정 매출(actuals.csv)이나 환율(fx.csv)을 바꿨을 때 눌러 주세요. "
-        "같은 분기는 다시 계산하지 않고 보관한 결과를 보여 주기 때문입니다.",
+        "같은 업로드·분기·컨센서스는 보관한 결과를 보여 주며, 이 버튼은 최신 자료로 다시 계산합니다.",
     )
-    cache_key = (upload["key"], quarter)
+    cache_key = (upload["key"], quarter, _consensus_cache_key(consensus))
     if st.session_state.forecast_cache_key == cache_key and not refresh:  # 같은 업로드, 같은 분기면 보관한 결과를 쓴다
-    
         result = st.session_state.forecast_result
     else:
         try:
-            result = backend.run_forecast(quarter)
+            result = backend.run_forecast(quarter, consensus=consensus)
         except (ValueError, FileNotFoundError) as exc:
             st.session_state.forecast_cache_key = None  # 예전 결과가 다시 보이지 않게 비운다
-            
             st.session_state.forecast_result = None
             _show_forecast_error(quarter, exc)
             return None
-        
         st.session_state.forecast_cache_key = cache_key
         st.session_state.forecast_result = result
 
+    _show_applied_consensus(consensus, result["facts"])
+    actual_comparison = backend.compare_actual_record(result["forecast"], actual)
+    actual_facts = backend.llm_module.build_actual_comparison_facts(
+        actual_comparison,
+        calculation_type=result.get("calculation_type", "unknown"),
+        expected_forecast_revenue=result["forecast"].get("estimate_krw"),
+    )
+    _show_actual_comparison(actual, actual_facts, result)
     if result["status"] != "ok":
         st.warning(f"**{quarter} 매출은 아직 추정할 수 없습니다.**\n\n{result['brief']}")
+        _show_consensus_comparison(result["facts"], consensus, store_error)
         if result["status"] == "no_data":
             st.caption(
                 "수출 CSV를 올렸는데도 이 안내가 나오면 환율 자료(data/fx.csv)가 있는지 확인해 주세요. "
@@ -184,7 +207,537 @@ def render_forecast(upload: dict) -> dict | None:
         return result
 
     _show_forecast_metrics(result["facts"])
+    _show_consensus_comparison(result["facts"], consensus, store_error)
     return result
+
+
+def _render_consensus_manager(forecast_quarter: str) -> str | None:
+    """분기별 로컬 컨센서스 자료를 등록·수정·삭제하고 저장소 오류를 반환한다."""
+    with st.expander("분기 매출 자료 관리 (컨센서스/확정 실적)", expanded=False):
+        try:
+            records = backend.list_consensus_records()
+        except ConsensusStoreError as exc:
+            st.error(str(exc))
+            return str(exc)
+        if "forecast_consensus_notice" in st.session_state:
+            st.success(st.session_state.forecast_consensus_notice)
+            del st.session_state.forecast_consensus_notice
+
+        quarters = list(backend.list_target_quarters())
+        quarters.extend(
+            record["target_quarter"]
+            for record in records
+            if record["stock_code"] == backend.MODEL_STOCK_CODE
+        )
+        quarters = list(dict.fromkeys(quarters))
+        if forecast_quarter not in quarters:
+            quarters.append(forecast_quarter)
+        if "forecast_consensus_manage_quarter" not in st.session_state or (
+            st.session_state.forecast_consensus_manage_quarter not in quarters
+        ):
+            st.session_state.forecast_consensus_manage_quarter = forecast_quarter
+
+        target_quarter = st.selectbox(
+            "관리 대상 분기",
+            quarters,
+            key="forecast_consensus_manage_quarter",
+        )
+        quarter_records = {
+            record.get("data_type", "consensus"): record
+            for record in records
+            if record["stock_code"] == backend.MODEL_STOCK_CODE
+            and record["target_quarter"] == target_quarter
+        }
+        consensus_existing = quarter_records.get("consensus")
+        actual_existing = quarter_records.get("actual")
+        if st.session_state.get("forecast_consensus_editor_quarter") != target_quarter:
+            _reset_consensus_editor(target_quarter, consensus_existing)
+
+        if consensus_existing is None and actual_existing is None:
+            st.caption("이 분기에 저장된 자료가 없습니다. 원문 유형을 확인한 뒤 불러오거나 입력하세요.")
+        if consensus_existing is not None:
+            _show_stored_record("저장된 컨센서스 (E)", consensus_existing)
+        if actual_existing is not None:
+            _show_stored_record("저장된 확정 실적 (A)", actual_existing)
+
+        if st.button(
+            "저장된 컨센서스 삭제",
+            key="forecast_consensus_delete",
+            disabled=consensus_existing is None,
+        ):
+            try:
+                deleted = backend.delete_consensus_record(target_quarter)
+            except ConsensusStoreError as exc:
+                st.error(str(exc))
+            else:
+                if deleted:
+                    st.success(f"{target_quarter} 컨센서스를 삭제했습니다.")
+                    records = [
+                        record
+                        for record in records
+                        if not (
+                            record["stock_code"] == backend.MODEL_STOCK_CODE
+                            and record["target_quarter"] == target_quarter
+                            and record.get("data_type", "consensus") == "consensus"
+                        )
+                    ]
+                    consensus_existing = None
+                    _reset_consensus_editor(target_quarter, None)
+                else:
+                    st.info(f"{target_quarter}에 삭제할 저장 자료가 없습니다.")
+        if st.button(
+            "저장된 확정 실적 삭제",
+            key="forecast_actual_delete",
+            disabled=actual_existing is None,
+        ):
+            try:
+                deleted = backend.delete_actual_record(target_quarter)
+            except ConsensusStoreError as exc:
+                st.error(str(exc))
+            else:
+                if deleted:
+                    st.success(f"{target_quarter} 확정 실적을 삭제했습니다.")
+                    st.rerun()
+                else:
+                    st.info(f"{target_quarter}에 삭제할 확정 실적이 없습니다.")
+
+        st.markdown("#### 네이버에서 불러오기")
+        st.caption(
+            "요청할 때 로컬 Chrome 창이 열릴 수 있습니다. 불러온 미리보기는 저장 전까지 "
+            "저장 자료, 비교 및 ALT 예측에 반영되지 않습니다."
+        )
+        if st.button("네이버에서 불러오기", key="forecast_consensus_fetch"):
+            _clear_consensus_fetch_state()
+            with st.spinner("네이버 분기 매출 자료(A/E)를 확인하고 있습니다..."):
+                fetched = backend.fetch_naver_consensus(target_quarter)
+            if (
+                fetched.get("status") == "ok"
+                and fetched.get("target_quarter") == target_quarter
+                and fetched.get("stock_code") == backend.MODEL_STOCK_CODE
+                and (
+                    (
+                        fetched.get("data_type") == "consensus"
+                        and fetched.get("estimate_marker") == "E"
+                        and fetched.get("is_estimate") is True
+                    )
+                    or (
+                        fetched.get("data_type") == "actual"
+                        and fetched.get("estimate_marker") == "A"
+                        and fetched.get("is_estimate") is False
+                    )
+                )
+            ):
+                st.session_state.forecast_consensus_fetch_preview = fetched
+            else:
+                status_messages = {
+                    "not_found": "해당 분기의 매출 행이 없습니다. 다른 분기 자료로 대체하지 않았습니다.",
+                    "not_estimate": "해당 분기는 확정 실적(A)입니다. 자료 유형을 바꾸지 않았습니다.",
+                    "network_error": "네이버 페이지에 연결하지 못했습니다. 기존 자료를 유지하고 수동 입력을 이용할 수 있습니다.",
+                    "timeout": "네이버 자료 로딩 시간이 초과되었습니다. 기존 자료를 유지하고 수동 입력을 이용할 수 있습니다.",
+                    "validation_error": "네이버 표의 분기·매출액 정보를 검증하지 못했습니다. 기존 자료를 유지했습니다.",
+                    "environment_error": "브라우저 수집 환경을 사용할 수 없습니다. 선택 설치 안내를 확인하거나 수동 입력을 이용해 주세요.",
+                    "browser_disconnected": "수집 중 브라우저 연결이 종료되었습니다. 저장된 자료와 ALT 예측은 유지했습니다.",
+                    "blocked": "네이버 페이지 접근이 제한되어 수집을 중단했습니다. 우회하지 않았습니다.",
+                }
+                st.session_state.forecast_consensus_fetch_error = status_messages.get(
+                    fetched.get("status"),
+                    "네이버 자료를 불러오지 못했습니다. 기존 자료를 유지했습니다.",
+                )
+        fetch_error = st.session_state.get("forecast_consensus_fetch_error")
+        if fetch_error:
+            st.warning(fetch_error)
+
+        preview = st.session_state.get("forecast_consensus_fetch_preview")
+        if preview is not None and preview.get("target_quarter") != target_quarter:
+            _clear_consensus_fetch_state()
+            preview = None
+        if preview is not None:
+            basis_labels = {
+                "consolidated": "연결",
+                "separate": "별도",
+                "unknown": "확인 불가",
+            }
+            with st.container(border=True):
+                st.markdown("**불러온 자료 미리보기 · 아직 저장되지 않음**")
+                st.caption(
+                    f"종목: SK하이닉스 ({preview['stock_code']}) · "
+                    f"대상 분기: {preview['target_quarter']} · "
+                    f"원문 기간: {preview['period_label']}"
+                )
+                st.metric(
+                    "매출액 원문",
+                    f"{preview['revenue_value']} {preview['source_unit']}",
+                )
+                st.caption(
+                    f"원문 구분: ({preview['estimate_marker']}) · 자료 유형: "
+                    f"{'컨센서스(추정치)' if preview['data_type'] == 'consensus' else '확정 실적'} · "
+                    f"회계 기준: {basis_labels.get(preview['accounting_basis'], '확인 불가')} "
+                    f"({preview['accounting_basis_source_text']})"
+                )
+                st.caption(
+                    f"자료 기준일: {preview['source_as_of'] or '확인 불가'} · "
+                    f"수집 시각: {preview['collected_at']}"
+                )
+                st.write(f"출처명: {preview['source_name']}")
+                st.write(f"출처 URL: {preview['source_url']}")
+                if _is_http_url(preview["source_url"]):
+                    st.link_button("수집 원문 열기", preview["source_url"])
+
+                if st.button("이 자료 저장", key="forecast_consensus_fetch_save"):
+                    if (
+                        preview.get("target_quarter") != target_quarter
+                        or preview.get("stock_code") != backend.MODEL_STOCK_CODE
+                        or (
+                            preview.get("data_type") == "consensus"
+                            and (
+                                preview.get("estimate_marker") != "E"
+                                or preview.get("is_estimate") is not True
+                            )
+                        )
+                        or (
+                            preview.get("data_type") == "actual"
+                            and (
+                                preview.get("estimate_marker") != "A"
+                                or preview.get("is_estimate") is not False
+                            )
+                        )
+                        or preview.get("data_type") not in {"consensus", "actual"}
+                    ):
+                        _clear_consensus_fetch_state()
+                        st.error("미리보기의 종목·분기·원문 유형을 확인할 수 없어 저장하지 않았습니다.")
+                    else:
+                        try:
+                            save_values = dict(
+                                target_quarter=target_quarter,
+                                revenue_value=preview["revenue_value"],
+                                revenue_unit=preview["revenue_unit"],
+                                accounting_basis=preview["accounting_basis"],
+                                source_name=preview["source_name"],
+                                source_url=preview["source_url"],
+                                source_as_of=preview["source_as_of"],
+                                checked_on=date.today().isoformat(),
+                                collected_at=preview["collected_at"],
+                            )
+                            if preview["data_type"] == "consensus":
+                                saved = backend.save_consensus_record(
+                                    **save_values,
+                                    is_estimate=True,
+                                    estimate_marker="E",
+                                )
+                            else:
+                                saved = backend.save_actual_record(**save_values)
+                        except ValueError:
+                            st.error(
+                                "기존 입력 검증에서 거부하여 자료를 저장하지 않았습니다. "
+                                "수동 입력을 이용해 확인해 주세요."
+                            )
+                        except ConsensusStoreError as exc:
+                            st.error(str(exc))
+                        else:
+                            st.session_state.forecast_consensus_notice = (
+                                f"{target_quarter} 네이버 "
+                                f"{'컨센서스(E)' if preview['data_type'] == 'consensus' else '확정 실적(A)'}"
+                                " 자료를 저장했습니다."
+                            )
+                            _reset_consensus_editor(target_quarter, consensus_existing)
+                            st.rerun()
+
+        accounting_bases = {
+            "확인 불가": "unknown",
+            "연결": "consolidated",
+            "별도": "separate",
+        }
+        units = {
+            "조 원": "KRW_TRILLION",
+            "억 원": "KRW_100M",
+            "원": "KRW",
+        }
+        with st.form("forecast_consensus_form"):
+            st.text_input(
+                "종목",
+                value="SK하이닉스 (000660)",
+                disabled=True,
+                key="forecast_consensus_stock",
+            )
+            st.text_input(
+                "컨센서스 매출액",
+                key="forecast_consensus_revenue_value",
+                help="저장된 자료가 없으면 실제 금액을 직접 확인해 입력하세요.",
+            )
+            st.selectbox(
+                "단위",
+                list(units),
+                key="forecast_consensus_revenue_unit",
+            )
+            st.selectbox(
+                "회계 기준",
+                list(accounting_bases),
+                key="forecast_consensus_accounting_basis",
+            )
+            st.text_input("출처명", key="forecast_consensus_source_name")
+            st.text_input("출처 URL", key="forecast_consensus_source_url")
+            st.checkbox(
+                "자료 기준일을 확인함",
+                key="forecast_consensus_source_as_of_confirmed",
+                help="확인하지 못했다면 체크하지 않습니다.",
+            )
+            st.date_input("자료 기준일", key="forecast_consensus_source_as_of")
+            st.date_input("확인일", key="forecast_consensus_checked_on")
+            st.caption("수동 입력은 컨센서스(E)로만 저장됩니다. 확정 실적(A)은 원문에서 불러오세요.")
+            submitted = st.form_submit_button("컨센서스(E) 저장", key="forecast_consensus_apply")
+
+        if submitted:
+            try:
+                saved = backend.save_consensus_record(
+                    target_quarter=target_quarter,
+                    revenue_value=st.session_state.forecast_consensus_revenue_value,
+                    revenue_unit=units[st.session_state.forecast_consensus_revenue_unit],
+                    accounting_basis=accounting_bases[
+                        st.session_state.forecast_consensus_accounting_basis
+                    ],
+                    source_name=st.session_state.forecast_consensus_source_name,
+                    source_url=st.session_state.forecast_consensus_source_url,
+                    source_as_of=(
+                        st.session_state.forecast_consensus_source_as_of.isoformat()
+                        if st.session_state.forecast_consensus_source_as_of_confirmed
+                        else None
+                    ),
+                    checked_on=st.session_state.forecast_consensus_checked_on.isoformat(),
+                    is_estimate=True,
+                )
+            except ValueError as exc:
+                st.error(f"컨센서스를 저장하지 못했습니다: {exc}")
+            except ConsensusStoreError as exc:
+                st.error(str(exc))
+            else:
+                if consensus_existing and saved["updated_at"] == consensus_existing["updated_at"]:
+                    st.session_state.forecast_consensus_notice = (
+                        "동일한 내용이 이미 저장되어 있어 저장소를 갱신하지 않았습니다."
+                    )
+                else:
+                    st.session_state.forecast_consensus_notice = (
+                        f"{target_quarter} 컨센서스를 저장했습니다."
+                    )
+                st.rerun()
+    return None
+
+
+def _reset_consensus_editor(target_quarter: str, record: dict | None) -> None:
+    """관리 분기를 전환할 때 폼 값을 해당 레코드 또는 빈 상태로 초기화한다."""
+    _clear_consensus_fetch_state()
+    units = {
+        "KRW_TRILLION": "조 원",
+        "KRW_100M": "억 원",
+        "KRW": "원",
+    }
+    accounting_bases = {
+        "unknown": "확인 불가",
+        "consolidated": "연결",
+        "separate": "별도",
+    }
+    st.session_state.forecast_consensus_stock = "SK하이닉스 (000660)"
+    st.session_state.forecast_consensus_revenue_value = (
+        record["revenue_value"] if record else ""
+    )
+    st.session_state.forecast_consensus_revenue_unit = (
+        units.get(record.get("revenue_unit"), "조 원") if record else "조 원"
+    )
+    st.session_state.forecast_consensus_accounting_basis = (
+        accounting_bases.get(record.get("accounting_basis"), "확인 불가")
+        if record
+        else "확인 불가"
+    )
+    st.session_state.forecast_consensus_source_name = (
+        record["source_name"] if record else "네이버 증권"
+    )
+    st.session_state.forecast_consensus_source_url = record["source_url"] if record else ""
+    st.session_state.forecast_consensus_source_as_of_confirmed = bool(
+        record and record.get("source_as_of")
+    )
+    st.session_state.forecast_consensus_source_as_of = (
+        date.fromisoformat(record["source_as_of"])
+        if record and record.get("source_as_of")
+        else date.today()
+    )
+    st.session_state.forecast_consensus_checked_on = (
+        date.fromisoformat(record["checked_on"]) if record else date.today()
+    )
+    st.session_state.forecast_consensus_editor_quarter = target_quarter
+
+
+def _clear_consensus_fetch_state() -> None:
+    st.session_state.pop("forecast_consensus_fetch_preview", None)
+    st.session_state.pop("forecast_consensus_fetch_error", None)
+
+
+def _consensus_cache_key(consensus: dict | None) -> tuple | None:
+    """비교 계산에 영향을 주는 정규화 값만으로 안정적인 캐시 키를 만든다."""
+    if consensus is None:
+        return None
+    fields = (
+        "stock_code",
+        "target_quarter",
+        "revenue_krw",
+        "accounting_basis",
+        "data_type",
+        "estimate_marker",
+        "is_estimate",
+    )
+    return tuple((field, consensus.get(field)) for field in fields)
+
+
+def _show_applied_consensus(consensus: dict | None, facts: dict) -> None:
+    """편집 중인 폼과 구분되도록 현재 적용된 출처와 금액을 표시한다."""
+    with st.container(border=True):
+        st.markdown("**현재 적용된 컨센서스**")
+        if consensus is None:
+            st.caption("적용된 컨센서스가 없습니다.")
+            return
+        st.write(
+            f"{consensus['target_quarter']} · {consensus['source_name']} · "
+            f"{facts.get('consensus_revenue') or _stored_revenue_label(consensus)}"
+        )
+        basis_labels = {
+            "consolidated": "연결",
+            "separate": "별도",
+            "unknown": "확인 불가",
+        }
+        source_as_of = consensus.get("source_as_of") or "확인 불가"
+        estimate_label = "추정치" if consensus.get("is_estimate") else "확정 실적"
+        st.caption(
+            f"종목: SK하이닉스 (000660) · 대상 분기: {consensus['target_quarter']} · "
+            f"회계 기준: {basis_labels.get(consensus.get('accounting_basis'), '확인 불가')} · "
+            f"자료 유형: {estimate_label}"
+        )
+        st.caption(f"자료 기준일: {source_as_of} · 확인일: {consensus['checked_on']}")
+        st.write(f"출처명: {consensus['source_name']}")
+        source_url = consensus.get("source_url", "")
+        st.write(f"출처 URL: {source_url}")
+        if _is_http_url(source_url):
+            st.link_button("출처 열기", source_url)
+
+
+def _stored_revenue_label(consensus: dict) -> str:
+    unit_labels = {
+        "KRW_TRILLION": "조 원",
+        "KRW_100M": "억 원",
+        "KRW": "원",
+    }
+    return f"{consensus['revenue_value']} {unit_labels[consensus['revenue_unit']]}"
+
+
+def _show_stored_record(title: str, record: dict) -> None:
+    """관리 화면에서 원문 유형별 저장 자료와 출처 메타데이터를 표시한다."""
+    basis_labels = {
+        "consolidated": "연결",
+        "separate": "별도",
+        "unknown": "확인 불가",
+    }
+    marker = record.get("estimate_marker") or ("E" if record["is_estimate"] else "A")
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        st.write(
+            f"{record['target_quarter']} · {_stored_revenue_label(record)} · "
+            f"{record['source_name']}"
+        )
+        st.caption(
+            f"종목: SK하이닉스 ({record['stock_code']}) · 원문 구분: ({marker}) · "
+            f"회계 기준: {basis_labels.get(record.get('accounting_basis'), '확인 불가')}"
+        )
+        st.caption(
+            f"자료 기준일: {record.get('source_as_of') or '확인 불가'} · "
+            f"수집 시각: {record.get('collected_at') or '확인 불가'} · "
+            f"확인일: {record['checked_on']} · 마지막 갱신: {record['updated_at']}"
+        )
+        source_url = record.get("source_url", "")
+        st.write(f"출처 URL: {source_url}")
+        if _is_http_url(source_url):
+            st.link_button(f"{title} 출처 열기", source_url)
+
+
+def _is_http_url(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
+
+
+def _show_consensus_comparison(
+    facts: dict,
+    consensus: dict | None,
+    store_error: str | None = None,
+) -> None:
+    """백엔드가 만든 표시용 facts만으로 비교 가능성 및 수치를 표시한다."""
+    st.markdown("#### ALT 예상 매출과 컨센서스 비교")
+    if store_error:
+        st.info("저장소 오류로 컨센서스 비교를 생략했습니다.")
+        return
+    if consensus is None:
+        st.info("해당 분기의 컨센서스 자료가 등록되지 않았습니다.")
+        return
+
+    columns = st.columns(4)
+    columns[0].metric("ALT 예상 매출", facts.get("estimate", "확인 불가"))
+    columns[1].metric("시장 컨센서스 예상 매출", facts.get("consensus_revenue", "확인 불가"))
+    if facts.get("consensus_status") == "비교 가능":
+        columns[2].metric("예상 매출 간 차이", facts["consensus_difference"])
+        columns[3].metric("괴리율", facts["consensus_gap"])
+    else:
+        columns[2].metric("예상 매출 간 차이", "확인 불가")
+        columns[3].metric("괴리율", "확인 불가")
+        reason = facts.get("consensus_reason") or "비교 조건을 확인할 수 없음"
+        st.warning(f"비교 불가: {reason}")
+
+
+def _show_actual_comparison(actual: dict | None, facts: dict, result: dict) -> None:
+    """이미 계산된 ALT 예측을 저장된 확정 실적과 별도로 비교해 표시한다."""
+    st.markdown("#### ALT 예측과 확정 실적 비교")
+    if actual is None:
+        st.info("해당 분기의 확정 실적(A)이 등록되지 않았습니다.")
+        return
+
+    forecast = result["forecast"]
+    columns = st.columns(4)
+    columns[0].metric("ALT 예측 매출", facts["forecast_revenue"])
+    columns[1].metric("실제 확정 매출", facts["actual_revenue"])
+    columns[2].metric("예측 오차 금액", facts["error_krw"])
+    columns[3].metric("예측 오차율", facts["error_pct"])
+    st.caption(
+        f"절대오차율: {facts['absolute_error_pct']} · "
+        f"절대오차 금액: {facts['absolute_error_krw']} · "
+        f"판정: {facts['direction']}"
+    )
+    st.caption(
+        f"계산 시점 구분: {facts['calculation_type']} · "
+        f"계산에 사용한 수출 자료: {forecast.get('months_available', 0)}/3개월 · "
+        f"예측 범위: {result['facts'].get('range', '확인 불가')}"
+    )
+    if facts["status"] == "비교 가능":
+        st.write(facts["sentence"])
+    else:
+        st.warning(f"비교 불가: {facts['reason']}")
+
+    basis_labels = {
+        "consolidated": "연결",
+        "separate": "별도",
+        "unknown": "확인 불가",
+    }
+    st.caption(
+        f"원문 유형: 확정 실적(A) · 회계 기준: "
+        f"{basis_labels.get(actual.get('accounting_basis'), '확인 불가')} · "
+        f"자료 기준일: {actual.get('source_as_of') or '확인 불가'} · "
+        f"수집 시각: {actual.get('collected_at') or '확인 불가'}"
+    )
+    st.caption(
+        f"출처: {actual.get('source_name', '확인 불가')} · "
+        f"확인일: {actual.get('checked_on', '확인 불가')}"
+    )
+    source_url = actual.get("source_url", "")
+    if _is_http_url(source_url):
+        st.link_button("확정 실적 출처 열기", source_url)
 
 
 def _select_forecast_quarter() -> str:
@@ -376,11 +929,10 @@ def render_details(upload: dict, result: dict | None) -> None:
         with st.container(border=True):
             st.markdown(f"**{result['target_quarter']} 요약 브리프**")
             st.markdown(brief.replace("~", "\\~"))
-            if brief.startswith("[MOCK]"):
-                st.caption(
-                    "[MOCK]은 ANTHROPIC_API_KEY가 없어 정해진 문장 틀로 만든 예시 문장이라는 표시입니다. "
-                    "13주차에 실제 LLM 문장으로 바뀝니다."
-                )
+            _show_llm_state(result.get("llm"))
+    elif result is not None:
+        with st.container(border=True):
+            _show_llm_state(result.get("llm"))
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["정제된 수출 자료", "분기 집계", "예측 이력", "올린 원본 CSV"])
     
@@ -405,6 +957,27 @@ def render_details(upload: dict, result: dict | None) -> None:
     with tab_raw:
         st.caption("올린 CSV를 가공하지 않고 그대로 보여 줍니다. 다른 지역, 다른 품목 행도 들어 있습니다.")
         st.dataframe(upload["raw"], column_config=_raw_column_labels(upload["raw"]), hide_index=True)
+
+
+def _show_llm_state(llm: object) -> None:
+    """백엔드의 LLM 상태와 대체 문장 사용 여부를 표시한다."""
+    if not isinstance(llm, dict):
+        st.caption("LLM 상태: 확인 불가")
+        return
+    labels = {
+        "ok": "정상 생성",
+        "mock": "규칙 기반 mock 사용",
+        "invalid_response": "응답 검증 실패",
+        "error": "호출 오류",
+        "skipped": "호출 생략",
+    }
+    status = llm.get("llm_status")
+    st.caption(f"LLM 상태: {labels.get(status, '확인 불가')}")
+    if llm.get("used_fallback") is True:
+        st.caption("정해진 대체 문장 틀을 사용했습니다.")
+    message = llm.get("llm_message")
+    if isinstance(message, str) and message.strip():
+        st.caption(message)
 
 
 _RAW_LABELS = {

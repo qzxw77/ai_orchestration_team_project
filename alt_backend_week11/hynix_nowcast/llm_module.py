@@ -1,9 +1,11 @@
 """[모듈 4] LLM (텍스트 입출력 전담).
 
     extract_guidance  컨콜 텍스트 -> 다음 분기 출하, 가격 전망(guidance dict)
-    generate_brief    계산 결과 -> 개인투자자용 3~5문장 브리프
+    generate_brief_detail  계산 결과 -> 브리프와 LLM 호출 메타데이터
+    generate_brief         상세 브리프의 문자열 호환 래퍼
 
-LLM 호출은 _call_llm 한 곳에서만 한다. .env에 ANTHROPIC_API_KEY가 있으면 실제 Claude API를 부르고,
+실제 Claude SDK 호출은 _call_real_with_metadata()에서만 수행한다. 가이던스는 문자열 반환 경로를,
+브리프는 메타데이터 포함 반환 경로를 사용한다. .env에 ANTHROPIC_API_KEY가 있으면 실제 Claude API를 부르고,
 없으면 규칙 기반 mock이 응답한다(USE_MOCK). mock 응답의 문장에는 "[MOCK] "이 붙는다.
 LLM은 숫자를 계산하지 않는다. JSON 해석, 허용값 검사, 숫자 검사는 mock과 실제 응답에 똑같이 적용한다.
 프롬프트 지시문은 prompts/ 폴더의 txt 파일에서 읽는다.
@@ -11,9 +13,9 @@ LLM은 숫자를 계산하지 않는다. JSON 해석, 허용값 검사, 숫자 �
 
 import json
 import logging
-import math
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -25,11 +27,10 @@ ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY"
 USE_MOCK: bool = not (os.getenv(ANTHROPIC_API_KEY_ENV) or "").strip()
 MOCK_PREFIX = "[MOCK] "
 
+CLAUDE_MODEL_NAME_ENV = "CLAUDE_MODEL_NAME"
 CLAUDE_MODEL_NAME = "claude-sonnet-5-5"
 CLAUDE_MAX_TOKENS = 2048
 CLAUDE_TIMEOUT_SEC = 20.0
-# Sonnet 5.5는 thinking을 생략하면 적응형 사고가 켜져 느려지므로 가장 낮은 단계로 둔다.
-# Sonnet 5.5에서 temperature, top_p는 400 오류라 보내지 않는다. 다른 모델로 바꾸면 이 값을 그 모델에 맞게 고친다
 CLAUDE_THINKING: dict | None = {"type": "between_tools"}
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -55,8 +56,28 @@ FORECAST_STATUS_INSUFFICIENT = "insufficient_history"
 BRIEF_NO_DATA_MESSAGE = "대상 분기의 수출 자료가 아직 없어 매출을 추정할 수 없습니다."
 BRIEF_INSUFFICIENT_MESSAGE = "비교할 과거 실적이 4개 분기보다 적어 매출을 추정할 수 없습니다."
 FACT_UNAVAILABLE = "확인 불가"
-FACT_KEYS = ("quarter", "estimate", "range", "qoq", "months", "ratio", "export_yoy", "anomaly", "consistency")
-KRW_PER_TRILLION = 1e12
+BRIEF_FACT_KEYS = (
+    "quarter",
+    "estimate",
+    "range",
+    "qoq",
+    "months",
+    "ratio",
+    "export_yoy",
+    "anomaly",
+    "consistency",
+)
+CONSENSUS_FACT_KEYS = (
+    "consensus_status",
+    "consensus_revenue",
+    "consensus_difference",
+    "consensus_gap",
+    "consensus_direction",
+    "consensus_reason",
+)
+FACT_KEYS = BRIEF_FACT_KEYS + CONSENSUS_FACT_KEYS
+KRW_PER_TRILLION = Decimal("1000000000000")
+CONSENSUS_DISPLAY_PRECISION = Decimal("0.1")
 BRIEF_MIN_SENTENCES = 3
 BRIEF_MAX_SENTENCES = 5
 # 설명에 쓰는 고정 숫자: 3개월(분기 개월 수), 4개 분기(비율 기준 분기 수), 12개월(전년 동월 비교)
@@ -69,6 +90,20 @@ BRIEF_TEMPLATES = (
     "최근 월 이천, 청주 메모리 수출은 전년 동월 대비 {export_yoy}(이상치 판정: {anomaly})이며, "
     "가이던스 비교 결과는 {consistency}입니다.",
 )
+CONSENSUS_UNAVAILABLE_TEMPLATE = "컨센서스 비교는 {consensus_reason} 사유로 수행할 수 없습니다."
+CONSENSUS_REASON_LABELS = {
+    "forecast_invalid": "ALT 예측 자료를 사용할 수 없음",
+    "forecast_not_ok": "ALT 매출 예측을 사용할 수 없음",
+    "consensus_invalid": "컨센서스 입력 형식이 올바르지 않음",
+    "stock_code_mismatch": "종목 코드 불일치",
+    "quarter_mismatch": "대상 분기 불일치",
+    "accounting_basis_unknown": "회계 기준 확인 불가",
+    "accounting_basis_mismatch": "회계 기준 불일치",
+    "consensus_not_estimate": "컨센서스가 아닌 확정 실적",
+    "forecast_revenue_invalid": "ALT 예상 매출이 유효하지 않음",
+    "consensus_revenue_invalid": "컨센서스 매출이 유효하지 않음",
+    "comparison_result_invalid": "비교 결과 수치가 유효하지 않음",
+}
 
 QUARTER_PATTERN = re.compile(r"[0-9]{4}Q[1-4]")
 CODE_FENCE_PATTERN = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
@@ -116,25 +151,63 @@ def _call_llm(prompt: str) -> str:
     return _call_real(prompt)
 
 
+def _call_llm_with_metadata(prompt: str) -> dict:
+    """브리프 호출 결과와 상태 메타데이터를 함께 돌려준다."""
+    if not isinstance(prompt, str):
+        return {
+            "text": "",
+            "llm_status": "error",
+            "llm_message": "LLM 프롬프트 형식이 올바르지 않습니다.",
+            "retryable": False,
+            "usage": None,
+        }
+    if USE_MOCK:
+        return {
+            "text": _mock_response(prompt),
+            "llm_status": "mock",
+            "llm_message": "규칙 기반 mock 응답을 사용했습니다.",
+            "retryable": False,
+            "usage": None,
+        }
+    return _call_real_with_metadata(prompt)
+
+
 def _call_real(prompt: str) -> str:
     """Claude API(Messages)를 호출해 text 블록만 이어 붙여 돌려준다.
 
-    실패 원인은 logging 경고로 남긴다(키는 남기지 않는다).
+    실패 원인은 원문 없이 안전한 분류 메시지로 로그에 남긴다.
 
     Returns:
         응답 텍스트. 키가 없거나, anthropic 패키지가 없거나, API 오류(인증, 모델, 시간 초과 등)면 "".
     """
+    return _call_real_with_metadata(prompt)["text"]
+
+
+def _call_real_with_metadata(prompt: str) -> dict:
+    """기존 호출 설정으로 Claude를 호출하고 응답 및 usage를 반환한다."""
     api_key = (os.getenv(ANTHROPIC_API_KEY_ENV) or "").strip()
     if not api_key:
-        return ""
+        return {
+            "text": "",
+            "llm_status": "error",
+            "llm_message": "ANTHROPIC_API_KEY가 설정되지 않았습니다.",
+            "retryable": False,
+            "usage": None,
+        }
     try:
         import anthropic
     except ImportError:
         logger.warning("anthropic 패키지가 없어 LLM을 호출하지 못했습니다 (pip install -r requirements.txt)")
-        return ""
+        return {
+            "text": "",
+            "llm_status": "error",
+            "llm_message": "anthropic 패키지가 설치되지 않았습니다.",
+            "retryable": False,
+            "usage": None,
+        }
 
     request: dict = {
-        "model": CLAUDE_MODEL_NAME,
+        "model": _configured_model_name(),
         "max_tokens": CLAUDE_MAX_TOKENS,
         "messages": [{"role": "user", "content": prompt}],
     }
@@ -144,17 +217,70 @@ def _call_real(prompt: str) -> str:
         client = anthropic.Anthropic(api_key=api_key, timeout=CLAUDE_TIMEOUT_SEC, max_retries=1)
         message = client.messages.create(**request)
     except (anthropic.AnthropicError, OSError, ValueError, TypeError) as exc:
-        status = getattr(exc, "status_code", None)
-        detail = str(getattr(exc, "message", "") or "")[:200]
-        logger.warning(
-            "LLM 호출 실패: %s%s%s",
-            type(exc).__name__,
-            f" (HTTP {status})" if status else "",
-            f" {detail}" if detail else "",
-        )
-        return ""
-    # Sonnet 5.5 응답은 thinking 블록으로 시작할 수 있어 content[0]이 아니라 text 블록을 골라 읽는다
-    return "".join(getattr(block, "text", "") for block in message.content if getattr(block, "type", "") == "text")
+        message, retryable = _safe_api_error_message(exc)
+        logger.warning("LLM API 호출 실패: %s", message)
+        return {
+            "text": "",
+            "llm_status": "error",
+            "llm_message": message,
+            "retryable": retryable,
+            "usage": None,
+        }
+    text = "".join(
+        getattr(block, "text", "")
+        for block in message.content
+        if getattr(block, "type", "") == "text"
+    )
+    raw_usage = getattr(message, "usage", None)
+    usage = None
+    if raw_usage is not None:
+        usage = {
+            name: value
+            for name in (
+                "input_tokens",
+                "output_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            )
+            if (value := getattr(raw_usage, name, None)) is not None
+        }
+        usage = usage or None
+    return {
+        "text": text,
+        "llm_status": "ok",
+        "llm_message": "",
+        "retryable": False,
+        "usage": usage,
+    }
+
+
+def _configured_model_name() -> str:
+    """환경변수에 모델명이 있으면 사용하고, 없으면 기존 기본값을 유지한다."""
+    return (os.getenv(CLAUDE_MODEL_NAME_ENV) or "").strip() or CLAUDE_MODEL_NAME
+
+
+def _safe_api_error_message(exc: Exception) -> tuple[str, bool]:
+    """외부 API 오류를 원문 노출 없이 사용자 안내와 재시도 여부로 분류한다."""
+    status = getattr(exc, "status_code", None)
+    error_name = type(exc).__name__
+    if status in (401, 403):
+        return "LLM 인증에 실패했습니다. API 키 설정을 확인해 주세요.", False
+    if status == 429:
+        return "LLM 요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.", True
+    if isinstance(status, int) and status >= 500:
+        return "LLM 서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.", True
+    if isinstance(exc, OSError) or error_name in {
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectError",
+        "ReadTimeout",
+    }:
+        return "LLM 서버에 연결할 수 없습니다. 네트워크를 확인해 주세요.", True
+    if status in (408, 409):
+        return "LLM 요청 처리에 시간이 걸리고 있습니다. 잠시 후 다시 시도해 주세요.", True
+    if isinstance(status, int) and 400 <= status < 500 or isinstance(exc, (ValueError, TypeError)):
+        return "LLM 요청을 처리할 수 없습니다. 모델 설정과 요청 내용을 확인해 주세요.", False
+    return "LLM 요청 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.", False
 
 
 def _strip_code_fence(text: str) -> str:
@@ -250,7 +376,7 @@ def _mock_guidance(transcript_text: str) -> str:
 
 
 def _mock_brief(facts_json: str) -> str:
-    """facts를 BRIEF_TEMPLATES에 채우고 문장마다 "[MOCK] "을 붙인다.
+    """facts를 문장 틀에 채우고 문장마다 "[MOCK] "을 붙인다.
 
     Returns:
         {"sentences": [...]} JSON 문자열. facts를 읽을 수 없으면 "".
@@ -258,8 +384,8 @@ def _mock_brief(facts_json: str) -> str:
     facts = _parse_json_object(facts_json)
     if facts is None:
         return ""
-    values = {key: str(facts.get(key, FACT_UNAVAILABLE)) for key in FACT_KEYS}
-    sentences = [f"{MOCK_PREFIX}{template.format(**values)}" for template in BRIEF_TEMPLATES]
+    values = {key: str(facts.get(key, FACT_UNAVAILABLE)) for key in BRIEF_FACT_KEYS}
+    sentences = [f"{MOCK_PREFIX}{sentence}" for sentence in _brief_template_sentences(values)]
     return json.dumps({"sentences": sentences}, ensure_ascii=False)
 
 
@@ -327,46 +453,161 @@ def extract_guidance(transcript_text: str) -> dict:
 # =============================================================================
 # generate_brief
 # =============================================================================
-def generate_brief(forecast: dict, anomaly: dict, consistency: dict) -> str:
-    """계산 결과와 근거를 개인투자자용 3~5문장 설명으로 바꾼다.
+def generate_brief(
+    forecast: dict,
+    anomaly: dict,
+    consistency: dict,
+    *,
+    consensus_comparison: dict | None = None,
+) -> str:
+    """상세 브리프 생성기의 기존 문자열 반환 호환 래퍼."""
+    return generate_brief_detail(
+        forecast,
+        anomaly,
+        consistency,
+        consensus_comparison=consensus_comparison,
+    )["brief"]
 
-    forecast의 status가 "ok"가 아니면 LLM을 부르지 않고 안내 문장 하나를 돌려준다.
-    응답이 문장 3~5개의 JSON이 아니거나, facts와 ALLOWED_EXTRA_NUMBERS에 없는 숫자가 있거나,
-    투자 권유 표현이 있으면 BRIEF_TEMPLATES 문장으로 대신한다. "투자 권유 아님" 고지는 backend.py(터미널 출력)와 app.py(화면)가 붙인다.
+
+def generate_brief_detail(
+    forecast: dict,
+    anomaly: dict,
+    consistency: dict,
+    *,
+    consensus_comparison: dict | None = None,
+) -> dict:
+    """계산 결과로 브리프와 LLM 호출 상태·사용량 정보를 만든다.
+
+    forecast의     status가 "ok"가 아니면 LLM을 부르지 않고 안내 문장을 돌려준다.
+    비교 정보가 있으면 LLM의 ALT 설명 2~4문장 뒤에 Python 비교 문장 하나를 결합한다.
+    최종 문장은 항상 3~5개이며, 형식·숫자·금지 표현 검증에 실패하면 기존 문장 틀로 대신한다.
 
     Args:
         forecast: estimate_revenue 결과.
         anomaly: detect_anomaly 결과 (없으면 {}).
         consistency: compare_guidance 결과 (없으면 {}).
+        consensus_comparison: 컨센서스 비교 결과 (없으면 None).
 
     Returns:
-        브리프 문자열 (문장을 공백 하나로 이음). "insufficient_history"면 BRIEF_INSUFFICIENT_MESSAGE,
-        그 밖의 "ok"가 아닌 status면 BRIEF_NO_DATA_MESSAGE.
+        brief, llm_status, llm_message, retryable, used_fallback, usage를 포함한 dict.
+        llm_status는 ok, mock, invalid_response, error, skipped 중 하나다.
 
     Raises:
         없음.
     """
     status = forecast.get("status") if isinstance(forecast, dict) else None
+    facts = build_brief_facts(
+        forecast,
+        anomaly,
+        consistency,
+        consensus_comparison=consensus_comparison,
+    )
     if status == FORECAST_STATUS_INSUFFICIENT:
-        return BRIEF_INSUFFICIENT_MESSAGE
+        brief = BRIEF_INSUFFICIENT_MESSAGE
+        if facts["consensus_status"] == "비교 불가" and facts["consensus_reason"]:
+            brief += f" 컨센서스 비교는 {facts['consensus_reason']} 사유로 수행할 수 없습니다."
+        return {
+            "brief": brief,
+            "llm_status": "skipped",
+            "llm_message": "과거 실적 자료가 부족해 LLM 호출을 생략했습니다.",
+            "retryable": False,
+            "used_fallback": False,
+            "usage": None,
+        }
     if status != FORECAST_STATUS_OK:
-        return BRIEF_NO_DATA_MESSAGE
+        brief = BRIEF_NO_DATA_MESSAGE
+        if facts["consensus_status"] == "비교 불가" and facts["consensus_reason"]:
+            brief += f" 컨센서스 비교는 {facts['consensus_reason']} 사유로 수행할 수 없습니다."
+        return {
+            "brief": brief,
+            "llm_status": "skipped",
+            "llm_message": "예측 자료가 없어 LLM 호출을 생략했습니다.",
+            "retryable": False,
+            "used_fallback": False,
+            "usage": None,
+        }
 
-    facts = build_brief_facts(forecast, anomaly, consistency)
-    prompt = f"{BRIEF_INSTRUCTIONS}\n\n{BRIEF_MARKER}\n{json.dumps(facts, ensure_ascii=False)}"
-    sentences = _parse_brief_sentences(_call_llm(prompt))
-    if sentences is None or not _uses_only_fact_numbers(sentences, facts) or _has_banned_phrase(sentences):
-        sentences = [template.format(**facts) for template in BRIEF_TEMPLATES]
-    return " ".join(sentences)
+    comparison_sentence = _consensus_brief_sentence(facts)
+    comparison_requested = facts["consensus_status"] in ("비교 가능", "비교 불가")
+    prompt_instructions = BRIEF_INSTRUCTIONS
+    if comparison_requested:
+        prompt_instructions += (
+            "\n\n[문장 수 제한]\n"
+            "이번 응답에는 ALT 예측 근거와 한계만 2~4문장으로 작성한다. "
+            "컨센서스, 예상 매출 간 차이, 괴리율, 비교 방향은 언급하지 않는다. "
+            "Python이 별도의 검증된 비교 문장 또는 비교 불가 안내를 마지막에 결합한다."
+        )
+    model_facts = {key: facts[key] for key in BRIEF_FACT_KEYS}
+    prompt = (
+        f"{prompt_instructions}\n\n{BRIEF_MARKER}\n"
+        f"{json.dumps(model_facts, ensure_ascii=False)}"
+    )
+    call = _call_llm_with_metadata(prompt)
+    minimum_sentences = BRIEF_MIN_SENTENCES - 1 if comparison_requested else BRIEF_MIN_SENTENCES
+    maximum_sentences = BRIEF_MAX_SENTENCES - 1 if comparison_requested else BRIEF_MAX_SENTENCES
+    sentences = _parse_brief_sentences(
+        call.get("text", ""),
+        min_sentences=minimum_sentences,
+        max_sentences=maximum_sentences,
+    )
+    fallback_reason = ""
+    if sentences is None:
+        fallback_reason = (
+            f"LLM 응답이 {minimum_sentences}~{maximum_sentences}문장 JSON 형식이 아닙니다."
+        )
+    elif _mentions_consensus_comparison(sentences):
+        fallback_reason = "LLM 응답에 비교 문장이 포함되어 문장 틀을 사용했습니다."
+    elif not _uses_only_fact_numbers(sentences, model_facts):
+        fallback_reason = "LLM 응답에 facts에 없는 숫자가 포함되어 문장 틀을 사용했습니다."
+    elif _has_banned_phrase(sentences):
+        fallback_reason = "LLM 응답에 투자 권유 표현이 포함되어 문장 틀을 사용했습니다."
+
+    used_fallback = bool(fallback_reason or not sentences)
+    if used_fallback:
+        sentences = _brief_template_sentences(facts)
+    final_sentences = [*sentences]
+    if comparison_sentence is not None:
+        final_sentences.append(comparison_sentence)
+    if (
+        not BRIEF_MIN_SENTENCES <= len(final_sentences) <= BRIEF_MAX_SENTENCES
+        or not _uses_only_fact_numbers(final_sentences, facts)
+        or _has_banned_phrase(final_sentences)
+    ):
+        final_sentences = _brief_template_sentences(facts)
+        if comparison_sentence is not None:
+            final_sentences.append(comparison_sentence)
+        used_fallback = True
+
+    llm_status = call.get("llm_status", "error")
+    llm_message = call.get("llm_message", "")
+    if fallback_reason:
+        if llm_status == "ok":
+            llm_status = "invalid_response"
+        llm_message = "; ".join(message for message in (llm_message, fallback_reason) if message)
+    return {
+        "brief": " ".join(final_sentences),
+        "llm_status": llm_status,
+        "llm_message": llm_message,
+        "retryable": bool(call.get("retryable", False)),
+        "used_fallback": used_fallback,
+        "usage": call.get("usage"),
+    }
 
 
-def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[str, str]:
-    """세 결과 dict에서 LLM에 넘길 facts(표시용 문자열 9개)를 만든다. 화면에서도 같은 표기를 쓸 수 있다.
+def build_brief_facts(
+    forecast: dict,
+    anomaly: dict,
+    consistency: dict,
+    *,
+    consensus_comparison: dict | None = None,
+) -> dict[str, str]:
+    """계산 결과를 LLM과 화면에서 함께 사용할 표시용 문자열 facts로 만든다.
 
     Returns:
-        FACT_KEYS를 모두 가진 새 dict. 값이 없으면 "확인 불가".
+        기존 FACT_KEYS와 컨센서스 비교 키를 가진 새 dict. 값이 없으면 "확인 불가".
         예: {"quarter": "2026Q4", "estimate": "26.1조 원", "range": "24.4~27.8조 원", "qoq": "+16.5%",
-             "months": "2개월", "ratio": "1.50", "export_yoy": "+40.0%", "anomaly": "정상", "consistency": "일치"}
+             "months": "2개월", "ratio": "1.50", "export_yoy": "+40.0%", "anomaly": "정상", "consistency": "일치",
+             "consensus_status": "비교 가능", "consensus_revenue": "25.0조 원", ...}
     """
     forecast = forecast if isinstance(forecast, dict) else {}
     anomaly = anomaly if isinstance(anomaly, dict) else {}
@@ -374,7 +615,7 @@ def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[
     lower, upper = _finite_number(forecast.get("lower_krw")), _finite_number(forecast.get("upper_krw"))
     months = forecast.get("months_available")
     ratio = _finite_number(forecast.get("ratio_used"))
-    return {
+    facts = {
         "quarter": _text_or_unavailable(forecast.get("quarter")),
         "estimate": _format_trillion(forecast.get("estimate_krw")),
         "range": (
@@ -389,17 +630,298 @@ def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[
         "anomaly": _text_or_unavailable(anomaly.get("reason")),
         "consistency": _text_or_unavailable(consistency.get("status")),
     }
+    facts.update(
+        _consensus_display_facts(
+            consensus_comparison,
+            expected_alt_revenue=forecast.get("estimate_krw"),
+        )
+    )
+    return facts
 
 
-def _finite_number(value: object) -> float | None:
-    """bool이 아닌 유한한 숫자를 float로 바꾼다.
+def build_actual_comparison_facts(
+    comparison: object,
+    *,
+    calculation_type: str = "unknown",
+    expected_forecast_revenue: object = None,
+) -> dict[str, str]:
+    """이미 계산된 확정치 비교를 표시 문자열과 Python 생성 문장으로 바꾼다."""
+    facts = {
+        "status": "비교 불가",
+        "forecast_revenue": FACT_UNAVAILABLE,
+        "actual_revenue": FACT_UNAVAILABLE,
+        "error_krw": FACT_UNAVAILABLE,
+        "error_pct": FACT_UNAVAILABLE,
+        "absolute_error_krw": FACT_UNAVAILABLE,
+        "absolute_error_pct": FACT_UNAVAILABLE,
+        "direction": FACT_UNAVAILABLE,
+        "calculation_type": _calculation_type_label(calculation_type),
+        "reason": "비교 조건을 확인할 수 없음",
+        "sentence": "",
+    }
+    if not isinstance(comparison, dict):
+        return facts
 
-    Returns:
-        float 값. 숫자가 아니거나 bool, NaN, 무한대이면 None.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    reasons = comparison.get("reasons")
+    reason_codes = (
+        [reason for reason in reasons if isinstance(reason, str)]
+        if isinstance(reasons, list)
+        else []
+    )
+    labels = {
+        "actual_missing": "확정 실적 미등록",
+        "forecast_invalid": "ALT 예측 자료를 사용할 수 없음",
+        "forecast_not_ok": "ALT 매출 예측을 사용할 수 없음",
+        "actual_invalid": "확정 실적 입력 형식이 올바르지 않음",
+        "stock_code_mismatch": "종목 코드 불일치",
+        "quarter_mismatch": "대상 분기 불일치",
+        "accounting_basis_unknown": "회계 기준 확인 불가",
+        "accounting_basis_mismatch": "회계 기준 불일치",
+        "actual_record_type_mismatch": "원문 A 확정 실적이 아님",
+        "forecast_revenue_invalid": "ALT 예상 매출이 유효하지 않음",
+        "actual_revenue_invalid": "확정 매출이 유효한 양수가 아님",
+    }
+    if comparison.get("status") != "ok":
+        facts["reason"] = " / ".join(
+            dict.fromkeys(labels.get(reason, "비교 조건을 충족하지 않음") for reason in reason_codes)
+        ) or "비교 조건을 확인할 수 없음"
+        return facts
+
+    forecast = _finite_number(comparison.get("forecast_revenue_krw"))
+    actual = _finite_number(comparison.get("actual_revenue_krw"))
+    difference = _finite_number(comparison.get("difference_krw"))
+    error_pct = _finite_number(comparison.get("error_pct"))
+    absolute_error = _finite_number(comparison.get("absolute_error_krw"))
+    absolute_error_pct = _finite_number(comparison.get("absolute_error_pct"))
+    expected_forecast = _finite_number(expected_forecast_revenue)
+    if (
+        forecast is None
+        or actual is None
+        or actual <= 0
+        or forecast <= 0
+        or difference != forecast - actual
+        or error_pct != difference / actual * Decimal("100")
+        or absolute_error != abs(difference)
+        or absolute_error_pct != abs(error_pct)
+        or (expected_forecast is not None and forecast != expected_forecast)
+    ):
+        facts["reason"] = "비교 결과 수치가 유효하지 않음"
+        return facts
+
+    direction = comparison.get("direction")
+    expected_direction = "over" if difference > 0 else "under" if difference < 0 else "equal"
+    if direction != expected_direction:
+        facts["reason"] = "비교 결과 수치가 유효하지 않음"
+        return facts
+
+    facts.update(
+        status="비교 가능",
+        forecast_revenue=_format_trillion(forecast),
+        actual_revenue=_format_trillion(actual),
+        error_krw=_format_signed_consensus_trillion(difference),
+        error_pct=_format_signed_consensus_pct(error_pct),
+        absolute_error_krw=_without_positive_sign(
+            _format_signed_consensus_trillion(absolute_error)
+        ),
+        absolute_error_pct=_without_positive_sign(
+            _format_signed_consensus_pct(absolute_error_pct)
+        ),
+        direction={"over": "과대 추정", "under": "과소 추정", "equal": "동일"}[direction],
+        reason="",
+    )
+    forecast_kind = "사후 재계산 ALT 예측" if calculation_type == "post_hoc_recalculation" else "ALT 예측"
+    if direction == "equal":
+        sentence = (
+            f"{forecast_kind}({facts['forecast_revenue']})은 확정 매출과 동일했습니다. "
+            f"예측 오차는 {facts['error_krw']}, 오차율은 {facts['error_pct']}입니다."
+        )
+    else:
+        relative = "높아" if direction == "over" else "낮아"
+        sentence = (
+            f"{forecast_kind}({facts['forecast_revenue']})은 확정 매출"
+            f"({facts['actual_revenue']})보다 {facts['absolute_error_krw']} {relative} "
+            f"{facts['direction']}했습니다. 예측 오차율은 {facts['error_pct']}입니다."
+        )
+    facts["sentence"] = sentence
+    return facts
+
+
+def _calculation_type_label(calculation_type: str) -> str:
+    return {
+        "current_estimate": "현재 추정",
+        "post_hoc_recalculation": "사후 재계산",
+        "unknown": "시점 확인 불가",
+    }.get(calculation_type, "시점 확인 불가")
+
+
+def _brief_template_sentences(facts: dict[str, str]) -> list[str]:
+    values = {key: str(facts.get(key, FACT_UNAVAILABLE)) for key in BRIEF_FACT_KEYS}
+    return [template.format(**values) for template in BRIEF_TEMPLATES]
+
+
+def _consensus_brief_sentence(facts: dict[str, str]) -> str | None:
+    if facts["consensus_status"] == "비교 가능":
+        alt_revenue = facts["estimate"]
+        consensus_revenue = facts["consensus_revenue"]
+        difference = facts["consensus_difference"]
+        gap = facts["consensus_gap"]
+        direction = facts["consensus_direction"]
+        if any(value == FACT_UNAVAILABLE for value in (alt_revenue, consensus_revenue, difference, gap)):
+            return CONSENSUS_UNAVAILABLE_TEMPLATE.format(
+                consensus_reason=CONSENSUS_REASON_LABELS["comparison_result_invalid"]
+            )
+        if direction == "높은":
+            rounding_note = (
+                " (표시 반올림상 금액이 같아 보일 수 있으나)"
+                if alt_revenue == consensus_revenue
+                else ""
+            )
+            return (
+                f"ALT 예상 매출({alt_revenue})은 시장 컨센서스 예상 매출({consensus_revenue})보다 "
+                f"높으며{rounding_note}, 예상 매출 간 차이는 {difference}, 괴리율은 {gap}입니다."
+            )
+        if direction == "낮은":
+            rounding_note = (
+                " (표시 반올림상 금액이 같아 보일 수 있으나)"
+                if alt_revenue == consensus_revenue
+                else ""
+            )
+            return (
+                f"ALT 예상 매출({alt_revenue})은 시장 컨센서스 예상 매출({consensus_revenue})보다 "
+                f"낮으며{rounding_note}, 예상 매출 간 차이는 {difference}, 괴리율은 {gap}입니다."
+            )
+        if direction == "동일":
+            return (
+                f"ALT 예상 매출과 시장 컨센서스 예상 매출은 모두 {alt_revenue}이며, "
+                f"예상 매출 간 차이는 {_without_positive_sign(difference)}, "
+                f"괴리율은 {_without_positive_sign(gap)}입니다."
+            )
+        return CONSENSUS_UNAVAILABLE_TEMPLATE.format(
+            consensus_reason=CONSENSUS_REASON_LABELS["comparison_result_invalid"]
+        )
+    if facts["consensus_status"] == "비교 불가":
+        return CONSENSUS_UNAVAILABLE_TEMPLATE.format(
+            consensus_reason=facts["consensus_reason"] or "비교 조건을 확인할 수 없음"
+        )
+    return None
+
+
+def _without_positive_sign(value: str) -> str:
+    return value[1:] if value.startswith("+") else value
+
+
+def _verified_comparison_values(comparison: dict) -> tuple[Decimal, Decimal, Decimal, Decimal, str] | None:
+    alt_revenue = _finite_number(comparison.get("alt_revenue_krw"))
+    consensus_revenue = _finite_number(comparison.get("consensus_revenue_krw"))
+    difference = _finite_number(comparison.get("difference_krw"))
+    gap = _finite_number(comparison.get("gap_pct"))
+    if (
+        alt_revenue is None
+        or consensus_revenue is None
+        or consensus_revenue <= 0
+        or difference is None
+        or gap is None
+    ):
         return None
-    return float(value)
+    calculated_difference = alt_revenue - consensus_revenue
+    calculated_gap = calculated_difference / consensus_revenue * Decimal("100")
+    direction = (
+        "above"
+        if calculated_difference > 0
+        else "below"
+        if calculated_difference < 0
+        else "equal"
+    )
+    if (
+        difference != calculated_difference
+        or gap != calculated_gap
+        or comparison.get("direction") != direction
+    ):
+        return None
+    return alt_revenue, consensus_revenue, calculated_difference, calculated_gap, direction
+
+
+def _mentions_consensus_comparison(sentences: list[str]) -> bool:
+    comparison_terms = ("컨센서스", "괴리율", "예상 매출 간 차이", "예상 매출 차이")
+    return any(term in sentence for sentence in sentences for term in comparison_terms)
+
+
+def _consensus_display_facts(
+    comparison: object, *, expected_alt_revenue: object = None
+) -> dict[str, str]:
+    facts = {
+        "consensus_status": "미입력" if comparison is None else "비교 불가",
+        "consensus_revenue": FACT_UNAVAILABLE,
+        "consensus_difference": FACT_UNAVAILABLE,
+        "consensus_gap": FACT_UNAVAILABLE,
+        "consensus_direction": FACT_UNAVAILABLE,
+        "consensus_reason": "",
+    }
+    if comparison is None:
+        return facts
+    if not isinstance(comparison, dict):
+        facts["consensus_reason"] = "비교 결과를 확인할 수 없음"
+        return facts
+
+    revenue = _format_trillion(comparison.get("consensus_revenue_krw"))
+    if revenue != FACT_UNAVAILABLE:
+        facts["consensus_revenue"] = revenue
+
+    reasons = comparison.get("reasons")
+    reason_codes = [reason for reason in reasons if isinstance(reason, str)] if isinstance(reasons, list) else []
+    if "consensus_missing" in reason_codes:
+        facts["consensus_status"] = "미입력"
+        return facts
+
+    if comparison.get("status") == "ok":
+        values = _verified_comparison_values(comparison)
+        expected_revenue = _finite_number(expected_alt_revenue)
+        if values is not None and values[0] != expected_revenue:
+            values = None
+        direction_labels = {"above": "높은", "below": "낮은", "equal": "동일"}
+        if values is not None:
+            _, _, difference_value, gap_value, exact_direction = values
+            difference = _format_signed_consensus_trillion(difference_value)
+            gap = _format_signed_consensus_pct(gap_value)
+            direction = direction_labels[exact_direction]
+        else:
+            difference = gap = direction = FACT_UNAVAILABLE
+        if (
+            facts["consensus_revenue"] != FACT_UNAVAILABLE
+            and difference != FACT_UNAVAILABLE
+            and gap != FACT_UNAVAILABLE
+            and direction != FACT_UNAVAILABLE
+        ):
+            facts.update(
+                consensus_status="비교 가능",
+                consensus_difference=difference,
+                consensus_gap=gap,
+                consensus_direction=direction,
+            )
+            return facts
+        reason_codes.append("comparison_result_invalid")
+
+    facts["consensus_status"] = "비교 불가"
+    if not reason_codes:
+        facts["consensus_reason"] = "비교 조건을 확인할 수 없음"
+    else:
+        labels = [
+            CONSENSUS_REASON_LABELS.get(reason, "비교 조건을 충족하지 않음")
+            for reason in reason_codes
+        ]
+        facts["consensus_reason"] = " / ".join(dict.fromkeys(labels))
+    return facts
+
+
+def _finite_number(value: object) -> Decimal | None:
+    """bool이 아닌 유한한 int, float 또는 Decimal을 Decimal로 변환한다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
 
 
 def _text_or_unavailable(value: object) -> str:
@@ -421,6 +943,29 @@ def _format_trillion(value: object) -> str:
     return f"{number / KRW_PER_TRILLION:.1f}조 원" if number is not None else FACT_UNAVAILABLE
 
 
+def _format_signed_consensus_trillion(value: object) -> str:
+    number = _finite_number(value)
+    if number is None:
+        return FACT_UNAVAILABLE
+    scaled = number / KRW_PER_TRILLION
+    rounded = scaled.quantize(CONSENSUS_DISPLAY_PRECISION)
+    if number != 0 and rounded == 0:
+        sign = "+" if number > 0 else "-"
+        return f"{sign}<0.1조 원"
+    return f"{rounded:+.1f}조 원"
+
+
+def _format_signed_consensus_pct(value: object) -> str:
+    number = _finite_number(value)
+    if number is None:
+        return FACT_UNAVAILABLE
+    rounded = number.quantize(CONSENSUS_DISPLAY_PRECISION)
+    if number != 0 and rounded == 0:
+        sign = "+" if number > 0 else "-"
+        return f"{sign}<0.1%"
+    return f"{rounded:+.1f}%"
+
+
 def _format_signed_pct(value: object) -> str:
     """퍼센트 값을 부호를 붙여 소수 첫째 자리로 바꾼다 (-0.0%는 +0.0%로).
 
@@ -434,7 +979,12 @@ def _format_signed_pct(value: object) -> str:
     return "+0.0%" if text == "-0.0%" else text
 
 
-def _parse_brief_sentences(raw_response: str) -> list[str] | None:
+def _parse_brief_sentences(
+    raw_response: str,
+    *,
+    min_sentences: int = BRIEF_MIN_SENTENCES,
+    max_sentences: int = BRIEF_MAX_SENTENCES,
+) -> list[str] | None:
     """브리프 응답 {"sentences": [...]}에서 문장 목록을 꺼낸다.
 
     Returns:
@@ -444,7 +994,7 @@ def _parse_brief_sentences(raw_response: str) -> list[str] | None:
     sentences = parsed.get("sentences") if parsed else None
     if (
         not isinstance(sentences, list)
-        or not BRIEF_MIN_SENTENCES <= len(sentences) <= BRIEF_MAX_SENTENCES
+        or not min_sentences <= len(sentences) <= max_sentences
         or any(not isinstance(item, str) or not item.strip() for item in sentences)
     ):
         return None

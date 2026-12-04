@@ -34,6 +34,8 @@ htmlcov/
 # --- 실행하면 생기는 파일 ---
 # 예측 이력은 실행할 때마다 한 줄씩 늘어나서, 여러 명이 올리면 PR끼리 충돌한다
 **/data/forecasts.csv
+**/data/consensus_store.json
+alt_backend_week11/diagnostics/
 # 수집 데이터: API로 다시 받을 수 있고 각자 PC에서 실행할 때마다 바뀌므로 올리지 않는다
 # 채점용으로 환율이 필요하면 제출 직전에 git add -f week11/data/fx.csv 로 이 파일만 올린다
 **/data/exports.csv

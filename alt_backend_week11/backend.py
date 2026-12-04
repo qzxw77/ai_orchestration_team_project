@@ -17,12 +17,19 @@
 import argparse
 import logging
 import os
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from hynix_nowcast import data_loader, forecaster, llm_module, preprocess
+from hynix_nowcast import (
+    consensus as consensus_module,
+    consensus_store,
+    data_loader,
+    forecaster,
+    llm_module,
+    preprocess,
+)
 
 DEFAULT_DATA_DIR = Path(os.getenv("ALT_DATA_DIR") or Path(__file__).resolve().parent / "data")
 # actuals.csv가 2024Q1부터라 그 전 수출, 환율은 계산에 쓰이지 않는다. 더 앞 분기를 볼 때만 앞당긴다
@@ -35,15 +42,30 @@ CHART_MONTHS = 25
 USD_PER_100M = 1e8
 KRW_PER_TRILLION = 1e12
 DISCLAIMER = "이 결과는 공개 통계로 계산한 참고용 추정치이며 투자 권유가 아닙니다."
+MODEL_STOCK_CODE = "000660"
+# README.md documents data/actuals.csv as SK hynix consolidated K-IFRS revenue.
+MODEL_ACCOUNTING_BASIS = "consolidated"
 
 EXPORTS_KEY_COLUMNS = list(preprocess.EXPORTS_KEY_COLUMNS)
 FORECASTS_COLUMNS = (
     "quarter", "as_of", "estimate_krw", "lower_krw", "upper_krw",
     "qoq_change_pct", "ratio_used", "months_available", "status",
+    "calculated_at", "calculation_type",
 )
 FORECASTS_FLOAT_COLUMNS = ("estimate_krw", "lower_krw", "upper_krw", "qoq_change_pct", "ratio_used")
 # 숫자로 읽히면 "854232"와 854232가 다른 키가 되므로 문자열로 읽는다
-STRING_COLUMNS = ("ym", "region", "hs_code", "date", "quarter", "as_of", "collected_at", "announced_date")
+STRING_COLUMNS = (
+    "ym",
+    "region",
+    "hs_code",
+    "date",
+    "quarter",
+    "as_of",
+    "collected_at",
+    "announced_date",
+    "calculated_at",
+    "calculation_type",
+)
 
 
 # =============================================================================
@@ -167,6 +189,8 @@ def run_forecast(
     data_dir: Path = DEFAULT_DATA_DIR,
     today: date | None = None,
     threshold: float = DEFAULT_ANOMALY_THRESHOLD,
+    *,
+    consensus: dict | None = None,
 ) -> dict:
     """[예측 실행] 저장된 자료로 대상 분기 매출을 추정하고 근거, 브리프를 만든 뒤 예측 이력에 저장한다.
 
@@ -178,11 +202,13 @@ def run_forecast(
         data_dir: data 폴더 경로.
         today: 예측 실행일(as_of). None이면 오늘.
         threshold: 이상치 판정 z-score 기준.
+        consensus: normalize_consensus가 반환한 값. 생략하면 컨센서스를 비교하지 않는다.
 
     Returns:
         dict
             target_quarter (str), as_of (str "YYYY-MM-DD"), status (str: forecast의 status)
             forecast, anomaly, guidance, consistency (dict, no_data면 anomaly 이하 None)
+            consensus, consensus_comparison (dict | None, 입력 컨센서스와 비교 결과)
             brief (str), facts (dict[str, str]: 화면 표시용 숫자 문자열), anomaly_ym (str | None)
             transcript_file (str | None: 읽은 컨콜 파일 이름)
             exports, quarterly, actuals, history (DataFrame: 대상 분기의 예측 이력)
@@ -193,6 +219,8 @@ def run_forecast(
     """
     _validate_quarter(target_quarter)
     as_of = (today or date.today()).strftime("%Y-%m-%d")
+    calculation_type = _forecast_calculation_type(target_quarter, as_of)
+    calculated_at = datetime.now(timezone.utc).isoformat()
     paths = _paths(data_dir)
 
     actuals = data_loader.load_actuals(str(paths["actuals"]))
@@ -200,17 +228,30 @@ def run_forecast(
     fx = _read_table(paths["fx"], data_loader.FX_COLUMNS, float_columns=("usdkrw",))
     quarterly = preprocess.aggregate_quarterly(exports, fx)
     forecast = forecaster.estimate_revenue(quarterly, actuals, target_quarter)
+    consensus_comparison = consensus_module.compare_consensus(
+        forecast,
+        consensus,
+        forecast_stock_code=MODEL_STOCK_CODE,
+        forecast_accounting_basis=MODEL_ACCOUNTING_BASIS,
+    )
 
     result = {
         "target_quarter": target_quarter,
         "as_of": as_of,
+        "calculated_at": calculated_at,
+        "calculation_type": calculation_type,
         "status": forecast["status"],
         "forecast": forecast,
         "anomaly": None,
         "guidance": None,
         "consistency": None,
+        "consensus": consensus,
+        "consensus_comparison": consensus_comparison,
         "brief": "",
-        "facts": llm_module.build_brief_facts(forecast, {}, {}),
+        "llm": None,
+        "facts": llm_module.build_brief_facts(
+            forecast, {}, {}, consensus_comparison=consensus_comparison
+        ),
         "anomaly_ym": None,
         "transcript_file": None,
         "exports": exports,
@@ -219,7 +260,10 @@ def run_forecast(
         "history": _quarter_history(_read_forecasts(paths["forecasts"]), target_quarter),
     }
     if forecast["status"] == forecaster.FORECAST_STATUS_NO_DATA:
-        result["brief"] = llm_module.generate_brief(forecast, {}, {})  # LLM 없이 안내 문장을 돌려준다
+        brief_detail = llm_module.generate_brief_detail(
+            forecast, {}, {}, consensus_comparison=consensus_comparison
+        )
+        result.update(brief=brief_detail["brief"], llm=brief_detail)
         return result
 
     anomaly_ym = _latest_complete_ym(exports, target_quarter) or _quarter_months(target_quarter)[-1]
@@ -228,16 +272,34 @@ def run_forecast(
     transcript_text = _read_transcript(transcript_path)
     guidance = llm_module.extract_guidance(transcript_text)
     consistency = forecaster.compare_guidance(forecast, guidance)
+    brief_detail = llm_module.generate_brief_detail(
+        forecast,
+        anomaly,
+        consistency,
+        consensus_comparison=consensus_comparison,
+    )
 
     result.update(
         anomaly=anomaly,
         guidance=guidance,
         consistency=consistency,
-        brief=llm_module.generate_brief(forecast, anomaly, consistency),
-        facts=llm_module.build_brief_facts(forecast, anomaly, consistency),
+        brief=brief_detail["brief"],
+        llm=brief_detail,
+        facts=llm_module.build_brief_facts(
+            forecast, anomaly, consistency, consensus_comparison=consensus_comparison
+        ),
         anomaly_ym=anomaly_ym,
         transcript_file=transcript_path.name if transcript_text.strip() else None,
-        history=_quarter_history(_save_forecast(paths["forecasts"], forecast, as_of), target_quarter),
+        history=_quarter_history(
+            _save_forecast(
+                paths["forecasts"],
+                forecast,
+                as_of,
+                calculated_at=calculated_at,
+                calculation_type=calculation_type,
+            ),
+            target_quarter,
+        ),
     )
     return result
 
@@ -385,15 +447,24 @@ def history_display_table(history: pd.DataFrame) -> pd.DataFrame:
     """예측 이력 표를 읽기 쉬운 단위의 문자열 표로 바꾼다 (화면 표시용, forecasts.csv는 원 단위 그대로).
 
     Returns:
-        열이 분기, 실행일, 예상 매출, 하한, 상한(조 원), 직전 분기 대비, 적용 비율, 반영 개월, 상태인 새 DataFrame.
+        계산 시각과 계산 구분을 포함한 표시용 DataFrame.
     """
     def trillion(value: object) -> str:
         return _number_text(value / KRW_PER_TRILLION, 1) if isinstance(value, (int, float)) else "-"
 
+    calculation_types = {
+        "current_estimate": "현재 추정",
+        "post_hoc_recalculation": "사후 재계산",
+        "unknown": "확인 불가(기존 이력)",
+    }
     return pd.DataFrame(
         {
             "분기": history["quarter"],
             "실행일": history["as_of"],
+            "계산 시각(UTC)": history["calculated_at"].fillna("").replace("", "기존 이력"),
+            "계산 구분": history["calculation_type"].map(
+                lambda value: calculation_types.get(value, "확인 불가")
+            ),
             "예상 매출(조 원)": history["estimate_krw"].map(trillion),
             "하한(조 원)": history["lower_krw"].map(trillion),
             "상한(조 원)": history["upper_krw"].map(trillion),
@@ -433,6 +504,148 @@ def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None
     if complete:
         return _quarter_of(complete[-1])
     return _quarter_of((today or date.today()).strftime("%Y-%m"))
+
+
+def list_consensus_records(data_dir: Path | None = None) -> list[dict]:
+    """로컬 저장소의 컨센서스·확정 실적 레코드를 정규화해 반환한다."""
+    return consensus_store.list_records(data_dir if data_dir is not None else DEFAULT_DATA_DIR)
+
+
+def get_consensus_record(
+    target_quarter: str,
+    data_dir: Path | None = None,
+) -> dict | None:
+    """SK하이닉스의 지정 분기 컨센서스를 저장소에서 조회한다."""
+    return consensus_store.get_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+    )
+
+
+def get_actual_record(
+    target_quarter: str,
+    data_dir: Path | None = None,
+) -> dict | None:
+    """SK하이닉스의 지정 분기 확정 실적(A)을 저장소에서 조회한다."""
+    return consensus_store.get_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+        data_type="actual",
+    )
+
+
+def save_consensus_record(
+    *,
+    target_quarter: str,
+    revenue_value: str,
+    revenue_unit: str,
+    accounting_basis: str,
+    source_url: str,
+    checked_on: str,
+    source_name: str = "네이버 증권",
+    provider_name: str | None = None,
+    source_as_of: str | None = None,
+    is_estimate: bool = True,
+    estimate_marker: str | None = None,
+    collected_at: str | None = None,
+    data_dir: Path | None = None,
+) -> dict:
+    """SK하이닉스 컨센서스를 검증해 로컬 저장소에 등록 또는 수정한다."""
+    return consensus_store.save_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+        revenue_value=revenue_value,
+        revenue_unit=revenue_unit,
+        accounting_basis=accounting_basis,
+        source_name=source_name,
+        provider_name=provider_name,
+        source_url=source_url,
+        source_as_of=source_as_of,
+        checked_on=checked_on,
+        is_estimate=is_estimate,
+        data_type="consensus",
+        estimate_marker=estimate_marker,
+        collected_at=collected_at,
+    )
+
+
+def save_actual_record(
+    *,
+    target_quarter: str,
+    revenue_value: str,
+    revenue_unit: str,
+    accounting_basis: str,
+    source_url: str,
+    checked_on: str,
+    source_name: str = "네이버 증권",
+    provider_name: str | None = None,
+    source_as_of: str | None = None,
+    collected_at: str | None = None,
+    data_dir: Path | None = None,
+) -> dict:
+    """원문 A인 SK하이닉스 확정 실적을 컨센서스와 별도 저장한다."""
+    return consensus_store.save_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+        revenue_value=revenue_value,
+        revenue_unit=revenue_unit,
+        accounting_basis=accounting_basis,
+        source_name=source_name,
+        provider_name=provider_name,
+        source_url=source_url,
+        source_as_of=source_as_of,
+        checked_on=checked_on,
+        is_estimate=False,
+        data_type="actual",
+        estimate_marker="A",
+        collected_at=collected_at,
+    )
+
+
+def delete_consensus_record(
+    target_quarter: str,
+    data_dir: Path | None = None,
+) -> bool:
+    """SK하이닉스 지정 분기 컨센서스만 삭제한다."""
+    return consensus_store.delete_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+    )
+
+
+def delete_actual_record(
+    target_quarter: str,
+    data_dir: Path | None = None,
+) -> bool:
+    """SK하이닉스 지정 분기의 확정 실적만 삭제한다."""
+    return consensus_store.delete_record(
+        data_dir if data_dir is not None else DEFAULT_DATA_DIR,
+        stock_code=MODEL_STOCK_CODE,
+        target_quarter=target_quarter,
+        data_type="actual",
+    )
+
+
+def compare_actual_record(forecast: dict, actual: dict | None) -> dict:
+    """이미 계산된 ALT 예측을 확정 실적과 비교한다. 예측 실행·이력 저장은 하지 않는다."""
+    return consensus_module.compare_actual(
+        forecast,
+        actual,
+        forecast_stock_code=MODEL_STOCK_CODE,
+        forecast_accounting_basis=MODEL_ACCOUNTING_BASIS,
+    )
+
+
+def fetch_naver_consensus(target_quarter: str) -> dict:
+    """고정한 네이버 화면에서 분기 매출 자료(A/E)를 수집한다. 저장은 수행하지 않는다."""
+    from hynix_nowcast.consensus_fetcher import fetch_naver_consensus as fetch
+
+    return fetch(target_quarter)
 
 
 # =============================================================================
@@ -491,22 +704,58 @@ def _read_forecasts(path: Path) -> pd.DataFrame:
     Returns:
         forecasts 표. 없으면 0행 표.
     """
-    return _read_table(path, FORECASTS_COLUMNS, FORECASTS_FLOAT_COLUMNS, ("months_available",))
+    forecasts = _read_table(
+        path, FORECASTS_COLUMNS, FORECASTS_FLOAT_COLUMNS, ("months_available",)
+    )
+    if "calculated_at" not in forecasts:
+        forecasts["calculated_at"] = ""
+    if "calculation_type" not in forecasts:
+        forecasts["calculation_type"] = "unknown"
+    forecasts["calculated_at"] = forecasts["calculated_at"].fillna("")
+    forecasts["calculation_type"] = (
+        forecasts["calculation_type"].fillna("").replace("", "unknown")
+    )
+    return forecasts.loc[:, list(FORECASTS_COLUMNS)]
 
 
-def _save_forecast(path: Path, forecast: dict, as_of: str) -> pd.DataFrame:
-    """forecast에 as_of를 붙인 1행을 예측 이력에 합쳐 저장한다 (키 quarter + as_of, 같은 날 다시 실행하면 덮어씀).
+def _save_forecast(
+    path: Path,
+    forecast: dict,
+    as_of: str,
+    *,
+    calculated_at: str | None = None,
+    calculation_type: str = "current_estimate",
+) -> pd.DataFrame:
+    """예측 계산을 한 행으로 추가하며 같은 분기·실행일의 기존 이력을 덮어쓰지 않는다.
 
     Returns:
         저장한 전체 예측 이력 표.
     """
-    new_row = pd.DataFrame([{**forecast, "as_of": as_of}], columns=list(FORECASTS_COLUMNS))
+    calculated_at = calculated_at or datetime.now(timezone.utc).isoformat()
+    new_row = pd.DataFrame(
+        [{
+            **forecast,
+            "as_of": as_of,
+            "calculated_at": calculated_at,
+            "calculation_type": calculation_type,
+        }],
+        columns=list(FORECASTS_COLUMNS),
+    )
     # None이 든 dict로 만든 행은 숫자 열이 object가 되므로 float64로 맞춘다
     new_row = new_row.astype({column: "float64" for column in FORECASTS_FLOAT_COLUMNS})
-    forecasts = preprocess.upsert_records(_read_forecasts(path), new_row, ["quarter", "as_of"])
+    forecasts = pd.concat([_read_forecasts(path), new_row], ignore_index=True)
     forecasts = forecasts.loc[:, list(FORECASTS_COLUMNS)]
     _write_table(forecasts, path)
     return forecasts
+
+
+def _forecast_calculation_type(target_quarter: str, as_of: str) -> str:
+    target_index = forecaster._quarter_index(target_quarter)
+    current_quarter = _quarter_of(as_of[:7])
+    current_index = forecaster._quarter_index(current_quarter)
+    if target_index is not None and current_index is not None and target_index < current_index:
+        return "post_hoc_recalculation"
+    return "current_estimate"
 
 
 def _quarter_history(forecasts: pd.DataFrame, quarter: str) -> pd.DataFrame:

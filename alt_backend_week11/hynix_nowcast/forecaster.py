@@ -75,7 +75,8 @@ def estimate_revenue(quarterly_df: pd.DataFrame, actuals_df: pd.DataFrame, targe
         "months_available": 0,
         "status": FORECAST_STATUS_NO_DATA,
     }
-    if _quarter_index(target_quarter) is None:
+    target_index = _quarter_index(target_quarter)
+    if target_index is None:
         return result
 
     target_rows = quarterly_df.loc[quarterly_df["quarter"] == target_quarter]
@@ -91,12 +92,14 @@ def estimate_revenue(quarterly_df: pd.DataFrame, actuals_df: pd.DataFrame, targe
 
     actuals = actuals_df.loc[actuals_df["revenue_krw"].notna(), ["quarter", "revenue_krw"]]
     merged = quarterly_df.merge(actuals, on="quarter", how="inner")
-    base = merged.loc[
-        (merged["quarter"] < target_quarter)
+    period_indices = merged["quarter"].map(_quarter_index)
+    base = merged.assign(_period_index=period_indices).loc[
+        period_indices.notna()
+        & (period_indices < target_index)
         & (merged["months_available"] == MONTHS_PER_QUARTER)
         & (merged["export_usd"] > 0)
         & (merged["fx_avg"] > 0)
-    ].sort_values("quarter")
+    ].sort_values("_period_index").drop(columns="_period_index")
     if len(base) < RATIO_WINDOW:
         result["status"] = FORECAST_STATUS_INSUFFICIENT
         return result
