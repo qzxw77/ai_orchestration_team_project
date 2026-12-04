@@ -655,7 +655,35 @@ def reports_display_table(
         )
     columns["핵심 포인트"] = table["key_point"].astype(str)
     columns["원문"] = table["source_url"].astype(str)
+    auto = table["recorded_by"].astype(str).str.startswith("auto:")
+    if auto.any():  # 자동 수집 행이 있을 때만 '입력' 열을 더한다 (사람 확인 여부 구분)
+        columns["입력"] = auto.map({True: "자동 수집", False: "팀 확인"})
     return pd.DataFrame(columns)
+
+
+def collect_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict | None:
+    """리포트 자동 수집 기록(data/reports_collect_log.csv)의 마지막 실행 요약 (화면 표시용).
+
+    Returns:
+        {"last_run": str, "added": int, "failed": int, "failed_items": list[str](최대 5)} 또는 기록이 없으면 None.
+    """
+    path = Path(data_dir) / "reports_collect_log.csv"
+    if not path.exists():
+        return None
+    log = pd.read_csv(path, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    if len(log) == 0:
+        return None
+    last_run = log["collected_at"].max()
+    run = log.loc[log["collected_at"] == last_run]
+    failed = run.loc[run["status"] == "failed"]
+    return {
+        "last_run": last_run,
+        "added": int((run["status"] == "added").sum()),
+        "failed": int(len(failed)),
+        "failed_items": [
+            f"{row.published_date} {row.broker}: {row.reason}".strip() for row in failed.head(5).itertuples()
+        ],
+    }
 
 
 def revenue_comparison_table(

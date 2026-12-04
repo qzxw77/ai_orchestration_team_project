@@ -448,7 +448,12 @@ def render_reports(result: dict | None) -> None:
         hide_index=True,
         column_config={"원문": st.column_config.LinkColumn("원문", display_text="링크")},
     )
-    st.caption("- 핵심 포인트: 팀이 직접 요약한 한 줄 · 원문은 링크로만 연결 · 투자의견, 목표주가 미표시")
+    st.caption("- 핵심 포인트: 한 줄 요약 (팀 작성 또는 자동 수집 요약) · 원문은 링크로만 연결 · 투자의견, 목표주가 미표시")
+    status = backend.collect_status()
+    if status is not None:
+        lines = [f"- 자동 수집 마지막 실행: {status['last_run']} · 신규 {status['added']}건 · 확인 필요 {status['failed']}건"]
+        lines += [f"  - {item}" for item in status["failed_items"]]
+        st.caption("\n".join(lines))
 
 
 def _show_reports_timeline(table: object) -> None:
