@@ -3,6 +3,7 @@
     estimate_revenue  분기 수출 x 과거 매출/수출 비율(ratio_rule로 계산 방식 선택) -> 대상 분기 매출 범위
     detect_anomaly    최근 월 수출의 전년동월비 z-score -> 급증, 급감 판정
     compare_guidance  추정 방향과 컨콜 가이던스 방향 비교
+    compare_consensus 알트 예상 범위와 매출 컨센서스 비교 (상회 전망, 부합, 하회 전망)
 
 입력 표와 dict는 바꾸지 않고, 결과 dict는 호출마다 새로 만들며 값은 파이썬 기본 타입만 쓴다.
 """
@@ -14,7 +15,7 @@ import pandas as pd
 ALLOWED_REGIONS = ("이천시", "청주시")
 MONTHS_PER_QUARTER = 3
 RATIO_WINDOW = 4
-# 기준 분기 비율로 대상 분기 비율을 정하는 규칙. 기본값 drift의 근거는 backtest_ratio_rule.py와 README 참고
+# 기준 분기 비율로 대상 분기 비율을 정하는 규칙. 기본값은 auto(DEFAULT_RATIO_RULE), 근거는 backtest_ratio_rule.py 참고
 RATIO_RULE_AVG = "avg"      # 기준 분기 비율의 평균 (12주차까지의 방식)
 RATIO_RULE_LAST = "last"    # 가장 최근 기준 분기의 비율
 RATIO_RULE_DRIFT = "drift"  # 가장 최근 비율 x exp(기준 분기 사이 로그 비율 변화의 평균): 비율 추세를 한 분기 연장
@@ -526,3 +527,65 @@ def _is_valid_number(value: object) -> bool:
         유효한 숫자면 True.
     """
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+# =============================================================================
+# compare_consensus (Must ②)
+# =============================================================================
+WIDE_BAND_PCTP = 30.0  # 팀 검증 기준 4의 범위 폭 상한과 같은 값
+VERDICT_ABOVE = "상회 전망"
+VERDICT_IN_LINE = "부합"
+VERDICT_BELOW = "하회 전망"
+VERDICT_UNKNOWN = "비교 불가"
+COMPARISON_STATUS_OK = "ok"
+COMPARISON_STATUS_NO_FORECAST = "no_forecast"
+COMPARISON_STATUS_NO_CONSENSUS = "no_consensus"
+
+
+def compare_consensus(forecast: dict, consensus: dict) -> dict:
+    """알트 예상 범위(하한~상한)와 컨센서스를 비교해 상회 전망, 부합, 하회 전망으로 판정한다.
+
+    판정: 컨센서스 < 하한 -> 상회 전망 / 컨센서스 > 상한 -> 하회 전망 / 하한 <= 컨센서스 <= 상한 -> 부합.
+    gap_pct = (추정 / 컨센서스 - 1) x 100, band_width_pctp = (상한 - 하한) / 추정 x 100.
+
+    Returns:
+        comparison dict 5키: status("ok", "no_forecast", "no_consensus"), verdict, gap_pct(float|None),
+        band_width_pctp(float|None), wide_band(bool: band_width_pctp > WIDE_BAND_PCTP).
+
+    Raises:
+        없음. dict가 아니거나 키가 없거나 숫자 자리에 bool, NaN, 무한대, 문자열이 와도 "비교 불가".
+    """
+    result = {
+        "status": COMPARISON_STATUS_NO_FORECAST,
+        "verdict": VERDICT_UNKNOWN,
+        "gap_pct": None,
+        "band_width_pctp": None,
+        "wide_band": False,
+    }
+    forecast = forecast if isinstance(forecast, dict) else {}
+    consensus = consensus if isinstance(consensus, dict) else {}
+    estimate, lower, upper = (forecast.get(key) for key in ("estimate_krw", "lower_krw", "upper_krw"))
+    if (
+        forecast.get("status") != FORECAST_STATUS_OK
+        or not all(_is_valid_number(value) for value in (estimate, lower, upper))
+        or estimate <= 0
+        or not lower <= estimate <= upper
+    ):
+        return result
+    band_width = float((upper - lower) / estimate * 100)
+    result["band_width_pctp"] = band_width
+    result["wide_band"] = bool(band_width > WIDE_BAND_PCTP)
+
+    value = consensus.get("consensus_revenue_krw")
+    if consensus.get("status") != "ok" or not _is_valid_number(value) or value <= 0:
+        result["status"] = COMPARISON_STATUS_NO_CONSENSUS
+        return result
+    result["status"] = COMPARISON_STATUS_OK
+    result["gap_pct"] = float((estimate / value - 1) * 100)
+    if value < lower:
+        result["verdict"] = VERDICT_ABOVE
+    elif value > upper:
+        result["verdict"] = VERDICT_BELOW
+    else:
+        result["verdict"] = VERDICT_IN_LINE
+    return result

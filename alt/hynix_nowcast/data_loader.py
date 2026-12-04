@@ -3,6 +3,8 @@
     fetch_regional_exports  관세청 API -> 이천시, 청주시가 속한 시도의 HS 854232 월별 수출 원자료
     fetch_fx_rates          한국은행 ECOS API -> 일별 원/달러 환율
     load_actuals            팀이 DART 공시로 작성한 분기 확정 매출 CSV
+    load_consensus          팀이 정리한 분기 매출 컨센서스 CSV (Must ②)
+    load_reports            팀이 요약한 증권사 리포트 추정 CSV (Must ③)
 
 API 키는 .env에서 읽는다. 키가 든 요청 URL이 오류 메시지나 traceback에 남지 않도록,
 API 오류는 원인(예외 이름, HTTP 상태, 결과 코드)만 담은 RuntimeError로 바꿔 from None으로 올린다.
@@ -13,6 +15,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -434,3 +437,162 @@ def _to_date(text: str) -> datetime | None:
         return datetime.strptime(text, DATE_FORMAT)
     except ValueError:
         return None
+
+
+# =============================================================================
+# load_consensus, load_reports (Must ② 컨센서스 비교, Must ③ 리포트 종합)
+# =============================================================================
+CONSENSUS_COLUMNS = (
+    "quarter", "consensus_date", "consensus_revenue_krw", "source", "source_url", "recorded_by", "checked_by",
+)
+CONSENSUS_KEY_COLUMNS = ("quarter", "consensus_date")
+REPORTS_COLUMNS = (
+    "quarter", "broker", "published_date", "report_revenue_krw", "key_point", "source_url", "recorded_by", "checked_by",
+)
+REPORTS_KEY_COLUMNS = ("quarter", "broker", "published_date")
+# 원 단위로 적어야 한다. 조, 억, 백만 원 단위 숫자를 그대로 적으면(예: 115) 이 값보다 작아 오류로 잡힌다
+REVENUE_MIN_KRW = 1e9
+URL_PREFIXES = ("https://", "http://")
+KEY_POINT_MAX_LEN = 50
+REPORTS_FORBIDDEN_NOTE = "(원문, 투자의견, 목표주가, 애널리스트 이름은 저장하지 않습니다)"
+
+
+def load_consensus(filepath: str) -> pd.DataFrame:
+    """팀이 수기로 정리한 분기 매출 컨센서스 CSV(data/consensus.csv)를 검증해 consensus 표로 읽는다.
+
+    잘못된 행은 지우지 않고 ValueError로 알린다(사람이 고쳐야 하는 파일). 오류는 모아서 한 번에 알린다.
+
+    Args:
+        filepath: CSV 경로. 열은 CONSENSUS_COLUMNS 7개 (그 밖의 열은 허용하지 않음).
+
+    Returns:
+        consensus 표: CONSENSUS_COLUMNS 순서, consensus_revenue_krw float64, 나머지 문자열.
+        (quarter, consensus_date) 오름차순, 행 번호 0부터. 열 이름만 있으면 0행 표.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: "<파일> 인코딩 오류: ...", "<파일> 필수 열 누락: <열>", "<파일> 허용되지 않은 열: <열>",
+            "<파일> 형식 오류: <n행 열 '값'>; ...", "<파일> 중복: <quarter> <consensus_date>".
+    """
+    return _load_team_csv(
+        filepath,
+        columns=CONSENSUS_COLUMNS,
+        key_columns=CONSENSUS_KEY_COLUMNS,
+        date_column="consensus_date",
+        revenue_column="consensus_revenue_krw",
+        required_text=("source", "recorded_by", "checked_by"),
+        url_required=False,
+        key_point_column=None,
+        forbidden_note="",
+    )
+
+
+def load_reports(filepath: str) -> pd.DataFrame:
+    """팀이 수기로 정리한 증권사 리포트 요약 CSV(data/reports.csv)를 검증해 reports 표로 읽는다.
+
+    원문, 투자의견, 목표주가, 애널리스트 이름은 열 자체가 없다. 그런 열을 더하면 허용되지 않은 열로 거부한다.
+
+    Args:
+        filepath: CSV 경로. 열은 REPORTS_COLUMNS 8개.
+
+    Returns:
+        reports 표: REPORTS_COLUMNS 순서, report_revenue_krw float64. (quarter, broker, published_date) 오름차순.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: "<파일> 인코딩 오류:", "<파일> 필수 열 누락:", "<파일> 허용되지 않은 열: <열> (원문, ...)",
+            "<파일> 형식 오류: ...", "<파일> 중복: ...".
+    """
+    return _load_team_csv(
+        filepath,
+        columns=REPORTS_COLUMNS,
+        key_columns=REPORTS_KEY_COLUMNS,
+        date_column="published_date",
+        revenue_column="report_revenue_krw",
+        required_text=("broker", "key_point", "recorded_by", "checked_by"),
+        url_required=True,
+        key_point_column="key_point",
+        forbidden_note=" " + REPORTS_FORBIDDEN_NOTE,
+    )
+
+
+def _load_team_csv(
+    filepath: str,
+    columns: tuple[str, ...],
+    key_columns: tuple[str, ...],
+    date_column: str,
+    revenue_column: str,
+    required_text: tuple[str, ...],
+    url_required: bool,
+    key_point_column: str | None,
+    forbidden_note: str,
+) -> pd.DataFrame:
+    """load_consensus, load_reports가 함께 쓰는 검사 흐름 (조원이 수기로 쓴 CSV, 2인 확인 규칙).
+
+    Returns:
+        columns 순서의 표 (revenue_column만 float64), key_columns 오름차순.
+
+    Raises:
+        FileNotFoundError, ValueError: load_consensus, load_reports의 설명과 같다.
+    """
+    name = Path(filepath).name
+    try:
+        raw = pd.read_csv(filepath, encoding="utf-8-sig", dtype=str, keep_default_na=False, skip_blank_lines=True)
+    except UnicodeDecodeError:
+        raise ValueError(f"{name} 인코딩 오류: UTF-8로 저장해 주세요 (엑셀은 'CSV UTF-8(쉼표로 분리)')") from None
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"{name} 필수 열 누락: {', '.join(columns)}") from None
+    except pd.errors.ParserError:
+        raise ValueError(f"{name} 형식 오류: 열 개수가 맞지 않는 줄이 있습니다") from None
+
+    raw.columns = [str(column).strip() for column in raw.columns]
+    missing = [column for column in columns if column not in raw.columns]
+    if missing:
+        raise ValueError(f"{name} 필수 열 누락: {', '.join(missing)}")
+    extra = [column for column in raw.columns if column not in columns]
+    if extra:
+        raise ValueError(f"{name} 허용되지 않은 열: {', '.join(extra)}{forbidden_note}")
+
+    errors: list[str] = []
+    records: list[dict] = []
+    for row_index, row in raw.loc[:, list(columns)].iterrows():
+        values = {column: str(row[column]).strip() for column in columns}
+        if not any(values.values()):
+            continue  # 완전히 빈 줄
+        line = f"{row_index + 2}행"  # 1행은 열 이름
+        if not QUARTER_PATTERN.fullmatch(values["quarter"]):
+            errors.append(f"{line} quarter '{values['quarter']}'")
+        date_text = values[date_column]
+        if not DATE_PATTERN.fullmatch(date_text) or _to_date(date_text) is None:
+            errors.append(f"{line} {date_column} '{date_text}'")
+        revenue_text = values[revenue_column]
+        revenue = _to_float(revenue_text.replace(",", ""))
+        if revenue is None or revenue < REVENUE_MIN_KRW:
+            errors.append(f"{line} {revenue_column} '{revenue_text}' (원 단위 숫자, 10억 원 이상)")
+        for column in required_text:
+            if not values[column]:
+                errors.append(f"{line} {column} 빈칸")
+        url = values["source_url"]
+        if url_required and not url:
+            errors.append(f"{line} source_url 빈칸")
+        elif url and not url.lower().startswith(URL_PREFIXES):
+            errors.append(f"{line} source_url '{url}' (http, https만)")
+        if key_point_column is not None:
+            point = str(row[key_point_column])  # 줄바꿈 검사는 strip 전 값으로
+            if "\n" in point or "\r" in point:
+                errors.append(f"{line} {key_point_column} 줄바꿈 포함")
+            elif len(values[key_point_column]) > KEY_POINT_MAX_LEN:
+                errors.append(f"{line} {key_point_column} {KEY_POINT_MAX_LEN}자 초과")
+        if values["recorded_by"] and values["checked_by"] == values["recorded_by"]:
+            errors.append(f"{line} checked_by가 recorded_by와 같음 (다른 조원이 확인)")
+        records.append({**values, revenue_column: revenue if revenue is not None else 0.0})
+    if errors:
+        raise ValueError(f"{name} 형식 오류: " + "; ".join(errors))
+
+    table = pd.DataFrame(records, columns=list(columns))
+    table = table.astype({column: ("float64" if column == revenue_column else str) for column in columns})
+    duplicated = table.loc[table.duplicated(list(key_columns)), list(key_columns)]
+    if len(duplicated) > 0:
+        keys = sorted({" ".join(map(str, key)) for key in duplicated.itertuples(index=False)})
+        raise ValueError(f"{name} 중복: {', '.join(keys)}")
+    return table.sort_values(list(key_columns), kind="stable").reset_index(drop=True)
