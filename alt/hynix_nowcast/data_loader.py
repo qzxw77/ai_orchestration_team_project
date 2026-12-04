@@ -3,6 +3,8 @@
     fetch_regional_exports  관세청 API -> 이천시, 청주시가 속한 시도의 HS 854232 월별 수출 원자료
     fetch_fx_rates          한국은행 ECOS API -> 일별 원/달러 환율
     load_actuals            팀이 DART 공시로 작성한 분기 확정 매출 CSV
+    load_consensus          FnGuide 분기 매출 컨센서스 정제본 CSV (컨센서스 비교)
+    load_fnguide_excel      FnGuide DataGuide 분기 컨센서스 엑셀 원자료 (변환 스크립트 전용)
 
 API 키는 .env에서 읽는다. 키가 든 요청 URL이 오류 메시지나 traceback에 남지 않도록,
 API 오류는 원인(예외 이름, HTTP 상태, 결과 코드)만 담은 RuntimeError로 바꿔 from None으로 올린다.
@@ -13,6 +15,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -434,3 +437,180 @@ def _to_date(text: str) -> datetime | None:
         return datetime.strptime(text, DATE_FORMAT)
     except ValueError:
         return None
+
+
+# =============================================================================
+# load_consensus (컨센서스 비교)
+# =============================================================================
+CONSENSUS_COLUMNS = (
+    "quarter", "consensus_date", "consensus_revenue_krw", "source", "source_url", "recorded_by", "checked_by",
+)
+CONSENSUS_KEY_COLUMNS = ("quarter", "consensus_date")
+# 원 단위로 적어야 한다. 조, 억, 백만 원 단위 숫자를 그대로 적으면(예: 115) 이 값보다 작아 오류로 잡힌다
+REVENUE_MIN_KRW = 1e9
+URL_PREFIXES = ("https://", "http://")
+
+
+def load_consensus(filepath: str) -> pd.DataFrame:
+    """분기 매출 컨센서스 CSV(data/consensus.csv)를 검증해 consensus 표로 읽는다.
+
+    파일은 convert_fnguide.py가 FnGuide 엑셀에서 만든다. 잘못된 행은 지우지 않고 ValueError로 알린다.
+
+    Args:
+        filepath: CSV 경로. 열은 CONSENSUS_COLUMNS 7개 (그 밖의 열은 허용하지 않음).
+
+    Returns:
+        consensus 표: CONSENSUS_COLUMNS 순서, consensus_revenue_krw float64, 나머지 문자열.
+        (quarter, consensus_date) 오름차순, 행 번호 0부터. 열 이름만 있으면 0행 표.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: "<파일> 인코딩 오류: ...", "<파일> 필수 열 누락: <열>", "<파일> 허용되지 않은 열: <열>",
+            "<파일> 형식 오류: <n행 열 '값'>; ...", "<파일> 중복: <quarter> <consensus_date>".
+    """
+    return _load_team_csv(
+        filepath,
+        columns=CONSENSUS_COLUMNS,
+        key_columns=CONSENSUS_KEY_COLUMNS,
+        date_column="consensus_date",
+        revenue_column="consensus_revenue_krw",
+        required_text=("source", "recorded_by", "checked_by"),
+        url_required=False,
+        key_point_column=None,
+        forbidden_note="",
+    )
+
+
+def _load_team_csv(
+    filepath: str,
+    columns: tuple[str, ...],
+    key_columns: tuple[str, ...],
+    date_column: str,
+    revenue_column: str,
+    required_text: tuple[str, ...],
+    url_required: bool,
+    key_point_column: str | None,
+    forbidden_note: str,
+) -> pd.DataFrame:
+    """load_consensus, load_reports가 함께 쓰는 검사 흐름 (조원이 수기로 쓴 CSV, 2인 확인 규칙).
+
+    Returns:
+        columns 순서의 표 (revenue_column만 float64), key_columns 오름차순.
+
+    Raises:
+        FileNotFoundError, ValueError: load_consensus, load_reports의 설명과 같다.
+    """
+    name = Path(filepath).name
+    try:
+        raw = pd.read_csv(filepath, encoding="utf-8-sig", dtype=str, keep_default_na=False, skip_blank_lines=True)
+    except UnicodeDecodeError:
+        raise ValueError(f"{name} 인코딩 오류: UTF-8로 저장해 주세요 (엑셀은 'CSV UTF-8(쉼표로 분리)')") from None
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"{name} 필수 열 누락: {', '.join(columns)}") from None
+    except pd.errors.ParserError:
+        raise ValueError(f"{name} 형식 오류: 열 개수가 맞지 않는 줄이 있습니다") from None
+
+    raw.columns = [str(column).strip() for column in raw.columns]
+    missing = [column for column in columns if column not in raw.columns]
+    if missing:
+        raise ValueError(f"{name} 필수 열 누락: {', '.join(missing)}")
+    extra = [column for column in raw.columns if column not in columns]
+    if extra:
+        raise ValueError(f"{name} 허용되지 않은 열: {', '.join(extra)}{forbidden_note}")
+
+    errors: list[str] = []
+    records: list[dict] = []
+    for row_index, row in raw.loc[:, list(columns)].iterrows():
+        values = {column: str(row[column]).strip() for column in columns}
+        if not any(values.values()):
+            continue  # 완전히 빈 줄
+        line = f"{row_index + 2}행"  # 1행은 열 이름
+        if not QUARTER_PATTERN.fullmatch(values["quarter"]):
+            errors.append(f"{line} quarter '{values['quarter']}'")
+        date_text = values[date_column]
+        if not DATE_PATTERN.fullmatch(date_text) or _to_date(date_text) is None:
+            errors.append(f"{line} {date_column} '{date_text}'")
+        revenue_text = values[revenue_column]
+        revenue = _to_float(revenue_text.replace(",", ""))
+        if revenue is None or revenue < REVENUE_MIN_KRW:
+            errors.append(f"{line} {revenue_column} '{revenue_text}' (원 단위 숫자, 10억 원 이상)")
+        for column in required_text:
+            if not values[column]:
+                errors.append(f"{line} {column} 빈칸")
+        url = values["source_url"]
+        if url_required and not url:
+            errors.append(f"{line} source_url 빈칸")
+        elif url and not url.lower().startswith(URL_PREFIXES):
+            errors.append(f"{line} source_url '{url}' (http, https만)")
+        if key_point_column is not None:
+            point = str(row[key_point_column])  # 줄바꿈 검사는 strip 전 값으로
+            if "\n" in point or "\r" in point:
+                errors.append(f"{line} {key_point_column} 줄바꿈 포함")
+            elif len(values[key_point_column]) > KEY_POINT_MAX_LEN:
+                errors.append(f"{line} {key_point_column} {KEY_POINT_MAX_LEN}자 초과")
+        if values["recorded_by"] and values["checked_by"] == values["recorded_by"]:
+            errors.append(f"{line} checked_by가 recorded_by와 같음 (다른 조원이 확인)")
+        records.append({**values, revenue_column: revenue if revenue is not None else 0.0})
+    if errors:
+        raise ValueError(f"{name} 형식 오류: " + "; ".join(errors))
+
+    table = pd.DataFrame(records, columns=list(columns))
+    table = table.astype({column: ("float64" if column == revenue_column else str) for column in columns})
+    duplicated = table.loc[table.duplicated(list(key_columns)), list(key_columns)]
+    if len(duplicated) > 0:
+        keys = sorted({" ".join(map(str, key)) for key in duplicated.itertuples(index=False)})
+        raise ValueError(f"{name} 중복: {', '.join(keys)}")
+    return table.sort_values(list(key_columns), kind="stable").reset_index(drop=True)
+
+
+# =============================================================================
+# load_fnguide_excel (FnGuide 엑셀 원자료, convert_fnguide.py 전용)
+# =============================================================================
+FNGUIDE_HEADER_ROWS = 14        # DataGuide 출력의 설정, 코드, 아이템 행. 15행부터 일별 값
+FNGUIDE_ITEM_ROW = 12           # "매출액(억원)"
+FNGUIDE_PERIOD_ROW = 13         # "FQ1" ~ "FQ4"
+FNGUIDE_HORIZONS = ("FQ1", "FQ2", "FQ3", "FQ4")
+FNGUIDE_ITEM_NAME = "매출액(억원)"
+FNGUIDE_RAW_COLUMNS = ("date", "fq1", "fq2", "fq3", "fq4")
+
+
+def load_fnguide_excel(filepath: str) -> pd.DataFrame:
+    """FnGuide DataGuide에서 받은 SK하이닉스 분기 매출 컨센서스 엑셀(Sheet1)을 원자료 표로 읽는다.
+
+    엑셀 형식: 앞 14행이 헤더(13행 아이템명 "매출액(억원)", 14행 집계주기 FQ1~FQ4), 그 아래가 일별 행
+    (A열 날짜, B~E열 FQ1~FQ4 매출 컨센서스, 억원). FQk는 "아직 실적이 발표되지 않은 k번째 분기"다.
+    원자료는 저장소에 올리지 않으므로 이 함수는 변환 스크립트(convert_fnguide.py)만 쓴다 (openpyxl 필요).
+
+    Returns:
+        열이 FNGUIDE_RAW_COLUMNS인 새 DataFrame. date는 "YYYY-MM-DD" 문자열, fq1~fq4는 억원 float64
+        (값이 없는 날은 NaN). date 오름차순.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: "FnGuide 엑셀 형식 오류: ..." (헤더가 예상과 다르거나 날짜·숫자가 아닌 칸).
+    """
+    if not Path(filepath).exists():
+        raise FileNotFoundError(filepath)
+    raw = pd.read_excel(filepath, sheet_name=0, header=None)
+    if raw.shape[0] <= FNGUIDE_HEADER_ROWS or raw.shape[1] < len(FNGUIDE_RAW_COLUMNS):
+        raise ValueError("FnGuide 엑셀 형식 오류: 행이나 열이 부족합니다")
+    periods = [str(value).strip() for value in raw.iloc[FNGUIDE_PERIOD_ROW, 1:5]]
+    items = [str(value).strip() for value in raw.iloc[FNGUIDE_ITEM_ROW, 1:5]]
+    if periods != list(FNGUIDE_HORIZONS) or any(item != FNGUIDE_ITEM_NAME for item in items):
+        raise ValueError(f"FnGuide 엑셀 형식 오류: 14행 {periods}, 13행 {items} (FQ1~FQ4 매출액(억원) 필요)")
+
+    body = raw.iloc[FNGUIDE_HEADER_ROWS:, :5].copy()
+    body.columns = list(FNGUIDE_RAW_COLUMNS)
+    dates = pd.to_datetime(body["date"], errors="coerce")
+    if dates.isna().any():
+        bad = body.loc[dates.isna(), "date"].head(3).tolist()
+        raise ValueError(f"FnGuide 엑셀 형식 오류: 날짜가 아닌 칸 {bad}")
+    table = pd.DataFrame({"date": dates.dt.strftime(DATE_FORMAT)})
+    for column in FNGUIDE_RAW_COLUMNS[1:]:
+        values = pd.to_numeric(body[column], errors="coerce")
+        if (values.isna() & body[column].notna()).any():
+            raise ValueError(f"FnGuide 엑셀 형식 오류: {column.upper()} 열에 숫자가 아닌 칸이 있습니다")
+        table[column] = values.astype("float64").to_numpy()
+    if table["date"].duplicated().any():
+        raise ValueError("FnGuide 엑셀 형식 오류: 같은 날짜가 두 번 있습니다")
+    return table.sort_values("date", kind="stable").reset_index(drop=True)

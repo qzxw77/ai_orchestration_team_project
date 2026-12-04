@@ -3,6 +3,9 @@
     estimate_revenue  분기 수출 x 과거 매출/수출 비율(ratio_rule로 계산 방식 선택) -> 대상 분기 매출 범위
     detect_anomaly    최근 월 수출의 전년동월비 z-score -> 급증, 급감 판정
     compare_guidance  추정 방향과 컨콜 가이던스 방향 비교
+    compare_consensus 알트 예상 범위와 매출 컨센서스 비교 (상회 전망, 부합, 하회 전망)
+    compare_actual    알트 추정과 확정 실적 비교 (실적이 범위 안, 위, 아래인지와 오차)
+    classify_surprise 확정 실적과 컨센서스 비교 (사후 검증용 실적 서프라이즈 구분)
 
 입력 표와 dict는 바꾸지 않고, 결과 dict는 호출마다 새로 만들며 값은 파이썬 기본 타입만 쓴다.
 """
@@ -526,3 +529,161 @@ def _is_valid_number(value: object) -> bool:
         유효한 숫자면 True.
     """
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+# =============================================================================
+# compare_consensus, compare_actual, classify_surprise (컨센서스 비교)
+# =============================================================================
+WIDE_BAND_PCTP = 30.0  # 팀 검증 기준 4의 범위 폭 상한과 같은 값
+VERDICT_ABOVE = "상회 전망"
+VERDICT_IN_LINE = "부합"
+VERDICT_BELOW = "하회 전망"
+VERDICT_UNKNOWN = "비교 불가"
+COMPARISON_STATUS_OK = "ok"
+COMPARISON_STATUS_NO_FORECAST = "no_forecast"
+COMPARISON_STATUS_NO_CONSENSUS = "no_consensus"
+
+
+def compare_consensus(forecast: dict, consensus: dict) -> dict:
+    """알트 예상 범위(하한~상한)와 컨센서스를 비교해 상회 전망, 부합, 하회 전망으로 판정한다.
+
+    판정: 컨센서스 < 하한 -> 상회 전망 / 컨센서스 > 상한 -> 하회 전망 / 하한 <= 컨센서스 <= 상한 -> 부합.
+    gap_pct = (추정 / 컨센서스 - 1) x 100, band_width_pctp = (상한 - 하한) / 추정 x 100.
+
+    Returns:
+        comparison dict 5키: status("ok", "no_forecast", "no_consensus"), verdict, gap_pct(float|None),
+        band_width_pctp(float|None), wide_band(bool: band_width_pctp > WIDE_BAND_PCTP).
+
+    Raises:
+        없음. dict가 아니거나 키가 없거나 숫자 자리에 bool, NaN, 무한대, 문자열이 와도 "비교 불가".
+    """
+    result = {
+        "status": COMPARISON_STATUS_NO_FORECAST,
+        "verdict": VERDICT_UNKNOWN,
+        "gap_pct": None,
+        "band_width_pctp": None,
+        "wide_band": False,
+    }
+    forecast = forecast if isinstance(forecast, dict) else {}
+    consensus = consensus if isinstance(consensus, dict) else {}
+    estimate, lower, upper = (forecast.get(key) for key in ("estimate_krw", "lower_krw", "upper_krw"))
+    if (
+        forecast.get("status") != FORECAST_STATUS_OK
+        or not all(_is_valid_number(value) for value in (estimate, lower, upper))
+        or estimate <= 0
+        or not lower <= estimate <= upper
+    ):
+        return result
+    band_width = float((upper - lower) / estimate * 100)
+    result["band_width_pctp"] = band_width
+    result["wide_band"] = bool(band_width > WIDE_BAND_PCTP)
+
+    value = consensus.get("consensus_revenue_krw")
+    if consensus.get("status") != "ok" or not _is_valid_number(value) or value <= 0:
+        result["status"] = COMPARISON_STATUS_NO_CONSENSUS
+        return result
+    result["status"] = COMPARISON_STATUS_OK
+    result["gap_pct"] = float((estimate / value - 1) * 100)
+    if value < lower:
+        result["verdict"] = VERDICT_ABOVE
+    elif value > upper:
+        result["verdict"] = VERDICT_BELOW
+    else:
+        result["verdict"] = VERDICT_IN_LINE
+    return result
+
+
+ACTUAL_STATUS_OK = "ok"
+ACTUAL_STATUS_NO_FORECAST = "no_forecast"
+ACTUAL_STATUS_NO_ACTUAL = "no_actual"
+POSITION_INSIDE = "범위 안"
+POSITION_ABOVE = "범위 위"
+POSITION_BELOW = "범위 아래"
+
+
+def compare_actual(forecast: dict, actual: dict | None) -> dict:
+    """알트 추정을 같은 분기의 확정 실적과 비교한다 (실적이 나온 분기를 사후에 볼 때).
+
+    Args:
+        forecast: estimate_revenue 결과.
+        actual: {"quarter": str, "revenue_krw": float} (actuals 표의 한 행). 없으면 None.
+
+    Returns:
+        dict 4키: status("ok", "no_forecast", "no_actual"), actual_krw(float|None),
+        error_pct(float|None: (추정 / 실적 - 1) x 100), position("범위 안", "범위 위", "범위 아래" 또는 None:
+        실적이 알트 예상 범위의 어디에 있는가).
+
+    Raises:
+        없음. 분기가 다르거나 숫자가 아니면 no_actual.
+    """
+    result = {"status": ACTUAL_STATUS_NO_FORECAST, "actual_krw": None, "error_pct": None, "position": None}
+    forecast = forecast if isinstance(forecast, dict) else {}
+    estimate, lower, upper = (forecast.get(key) for key in ("estimate_krw", "lower_krw", "upper_krw"))
+    if (
+        forecast.get("status") != FORECAST_STATUS_OK
+        or not all(_is_valid_number(value) for value in (estimate, lower, upper))
+        or estimate <= 0
+    ):
+        return result
+    actual = actual if isinstance(actual, dict) else {}
+    revenue = actual.get("revenue_krw")
+    if actual.get("quarter") != forecast.get("quarter") or not _is_valid_number(revenue) or revenue <= 0:
+        result["status"] = ACTUAL_STATUS_NO_ACTUAL
+        return result
+    if revenue > upper:
+        position = POSITION_ABOVE
+    elif revenue < lower:
+        position = POSITION_BELOW
+    else:
+        position = POSITION_INSIDE
+    result.update(
+        status=ACTUAL_STATUS_OK,
+        actual_krw=float(revenue),
+        error_pct=float((estimate / revenue - 1) * 100),
+        position=position,
+    )
+    return result
+
+
+# 팀 검증 기준 문서의 컨센서스 t3 MAPE 앵커(평가 기간 14개 분기). 실적이 컨센서스에서 이보다 멀면 서프라이즈로 본다
+SURPRISE_BAND_PCT = 5.3
+SURPRISE_ABOVE = "상회"
+SURPRISE_IN_LINE = "부합"
+SURPRISE_BELOW = "하회"
+# 알트 판정과 실적 서프라이즈를 같은 말로 맞춰 적중을 센다
+VERDICT_TO_SURPRISE = {VERDICT_ABOVE: SURPRISE_ABOVE, VERDICT_IN_LINE: SURPRISE_IN_LINE, VERDICT_BELOW: SURPRISE_BELOW}
+
+
+def classify_surprise(actual_krw: object, consensus_krw: object) -> str | None:
+    """확정 실적이 컨센서스를 상회, 부합, 하회했는지 구분한다 (사후 검증 전용, 판정 규칙을 바꾸는 데 쓰지 않는다).
+
+    (실적 / 컨센서스 - 1) x 100이 +SURPRISE_BAND_PCT 초과면 상회, -SURPRISE_BAND_PCT 미만이면 하회, 그 사이(경계 포함)는 부합.
+
+    Returns:
+        "상회", "부합", "하회". 둘 중 하나라도 양수가 아니면 None.
+    """
+    if not (_is_valid_number(actual_krw) and _is_valid_number(consensus_krw)) or actual_krw <= 0 or consensus_krw <= 0:
+        return None
+    surprise = round((actual_krw / consensus_krw - 1) * 100, 9)  # 경계값(정확히 ±5.3%)이 부동소수점 오차로 넘어가지 않게
+    if surprise > SURPRISE_BAND_PCT:
+        return SURPRISE_ABOVE
+    if surprise < -SURPRISE_BAND_PCT:
+        return SURPRISE_BELOW
+    return SURPRISE_IN_LINE
+
+
+TIMEPOINT_BY_MONTHS = {1: "t1", 2: "t2", 3: "t3"}
+
+
+def timepoint_label(months_available: object) -> str | None:
+    """반영된 수출 개월 수로 검증 기준의 평가 시점(t1, t2, t3)에 해당하는지 표시한다.
+
+    수출 통계는 다음 달 15일 무렵 나오므로 t1(둘째 달 16일)에는 1개월, t2(셋째 달 16일)에는 2개월,
+    t3(분기 다음 달 16일)에는 3개월이 반영된다.
+
+    Returns:
+        "t1", "t2", "t3" 또는 None.
+    """
+    if isinstance(months_available, bool) or not isinstance(months_available, int):
+        return None
+    return TIMEPOINT_BY_MONTHS.get(months_available)

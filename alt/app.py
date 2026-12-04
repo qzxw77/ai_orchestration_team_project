@@ -11,7 +11,7 @@
    def 줄(함수 이름, 매개변수)과 맨 아래 '실행 순서' 구역은 바꾸지 않는다.
 2. 데이터 가공은 backend 함수 호출로만 한다. 이 파일에서 pandas를 import하지 않는다.
 3. 맨 위 import 줄은 여럿이 고치면 충돌이 나므로, 새 import가 필요하면 팀 채팅에 먼저 말한다.
-4. 위젯 key와 session_state 키는 자기 구역 접두어로 시작한다: upload_, forecast_, exports_, details_
+4. 위젯 key와 session_state 키는 자기 구역 접두어로 시작한다: upload_, forecast_, consensus_, exports_, details_
    (같은 key가 두 번 그려지면 DuplicateWidgetID 오류가 난다)
 """
 
@@ -237,6 +237,191 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
 
 
 # =============================================================================
+# E. 컨센서스 비교 (백엔드 기능 1)
+# =============================================================================
+_VERDICT_NOTES = {
+    "상회 전망": "컨센서스 < 알트 예상 범위 하한 → 실제 매출이 컨센서스를 웃돌 가능성",
+    "부합": "컨센서스가 알트 예상 범위 안 → 컨센서스 수준 실적 가능성",
+    "하회 전망": "컨센서스 > 알트 예상 범위 상한 → 실제 매출이 컨센서스에 못 미칠 가능성",
+}
+_TIMEPOINT_NOTES = {
+    "t1": "t1(수출 1개월 반영): 검증 기준상 가장 이른 시점, 오차가 가장 큼 (참고: 같은 시점 컨센서스 MAPE 9.2%)",
+    "t2": "t2(수출 2개월 반영): 참고로 같은 시점 컨센서스 MAPE 7.8%",
+    "t3": "t3(수출 3개월 반영): 참고로 같은 시점 컨센서스 MAPE 5.3%",
+}
+
+
+def render_consensus(result: dict | None) -> None:
+    """알트 예상 범위와 FnGuide 분기 매출 컨센서스를 비교해 판정, 그래프, 사후 검증 표를 보여 준다.
+
+    계약:
+        result: render_forecast()의 반환값. None이면 안내만 보여 준다.
+        session_state와 위젯은 쓰지 않는다 (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
+        FileNotFoundError, ValueError만 잡고 그 밖의 예외는 잡지 않는다. 실패해도 다른 구역은 계속 그려진다.
+        반환값은 None이다.
+    """
+    st.subheader("컨센서스 비교")
+    if result is None:
+        st.info("- 매출 예측 결과 없음 → 컨센서스 비교 불가")
+        return
+    view = _load_consensus_view(result)
+    if view is None:
+        return
+    comparison, facts = view["comparison"], view["facts"]
+    if comparison["status"] == "no_forecast":
+        st.info("- 이 분기 매출 추정 없음 → 판정 불가")
+        return
+    if comparison["status"] == "no_consensus":
+        st.info(f"- {facts['quarter']} 컨센서스 없음 (data/consensus.csv 범위 밖, convert_fnguide.py로 다시 변환)")
+        _show_quarter_track(result)
+        return
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("알트 추정", facts["estimate"], help=f"- 예상 범위(과거 오차 기반): {facts['range']}")
+    col2.metric(
+        f"매출 컨센서스 ({facts['consensus_date'][5:].replace('-', '/')})",
+        facts["consensus"],
+        help=f"- 기준일: {facts['consensus_date']} (예측 실행일 이전 최신 값)\n- 출처: {facts['source']}",
+    )
+    col3.metric("차이 (알트 ÷ 컨센 - 1)", facts["gap"], help="- 표시용. 판정은 차이가 아니라 예상 범위로 한다")
+    col4.metric("판정", facts["verdict"], help="- 컨센서스가 알트 예상 범위(하한\\~상한) 안이면 부합, 경계값은 부합")
+
+    lines = [f"- 판정 근거: {_VERDICT_NOTES.get(facts['verdict'], facts['verdict'])}"]
+    if view["timepoint"] in _TIMEPOINT_NOTES:
+        lines.append(f"- 시점: {_TIMEPOINT_NOTES[view['timepoint']]}")
+    if comparison["wide_band"]:
+        lines.append(f"- 주의: 예상 범위 폭 {facts['band_width']} (검증 기준 30%p 초과) → 판정 확신 낮음")
+    actual = view["actual"]
+    if actual["status"] == "ok":
+        lines.append(
+            f"- 실적 발표됨: 실제 {backend.trillion_text(actual['actual_krw'])}, 알트 오차 {facts['actual_error']}, "
+            f"실적은 알트 {actual['position']} · 알트 값은 지금 자료로 다시 계산한 {backend.POSTHOC_NOTE} 값"
+        )
+    lines.append(f"- 출처: {facts['source']} · 기준일 {facts['consensus_date']} · 판정 대상은 주가가 아닌 매출")
+    st.markdown("\n".join(lines))
+    _show_consensus_band(view, result)
+    _show_consensus_timeline(view, result)
+    _show_quarter_track(result)
+    with st.expander("컨센서스 기록 (예측 실행일 이전)"):
+        st.dataframe(backend.consensus_display_table(view["history"]), hide_index=True)
+
+
+def _load_consensus_view(result: dict) -> dict | None:
+    """backend.run_consensus를 부르고, 파일이 없거나 잘못됐으면 안내를 보여 주고 None을 돌려준다."""
+    try:
+        return backend.run_consensus(result["forecast"], result["as_of"], actuals=result.get("actuals"))
+    except FileNotFoundError:
+        st.warning("- 컨센서스 파일(data/consensus.csv) 없음 → convert_fnguide.py로 만든다")
+        return None
+    except ValueError as exc:
+        st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/consensus.csv", icon="🚫")
+        return None
+
+
+def _show_consensus_band(view: dict, result: dict) -> None:
+    """알트 예상 범위 막대 위에 알트 추정과 컨센서스를 점으로 그린다."""
+    forecast, consensus = result["forecast"], view["consensus"]
+    band = [{"from": forecast["lower_krw"] / 1e12, "to": forecast["upper_krw"] / 1e12, "row": "매출(조 원)"}]
+    points = [
+        {"name": "알트 추정", "value": forecast["estimate_krw"] / 1e12, "row": "매출(조 원)"},
+        {"name": f"컨센서스({consensus['consensus_date']})", "value": consensus["consensus_revenue_krw"] / 1e12,
+         "row": "매출(조 원)"},
+    ]
+    bar = alt.Chart(alt.Data(values=band)).mark_bar(height=26, opacity=0.25, color="#4C78A8").encode(
+        x=alt.X("from:Q", title="매출 (조 원) · 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
+        x2="to:Q",
+        y=alt.Y("row:N", title=None, axis=None),
+    )
+    dots = alt.Chart(alt.Data(values=points)).mark_point(size=180, filled=True).encode(
+        x="value:Q",
+        y=alt.Y("row:N", axis=None),
+        color=alt.Color("name:N", title=None, scale=alt.Scale(range=["#4C78A8", "#E45756"])),
+        shape=alt.Shape("name:N", title=None),
+        tooltip=[alt.Tooltip("name:N", title="구분"), alt.Tooltip("value:Q", title="매출(조 원)", format=",.1f")],
+    )
+    st.altair_chart((bar + dots).properties(height=90), width="stretch")
+
+
+def _show_consensus_timeline(view: dict, result: dict) -> None:
+    """대상 분기 컨센서스의 일별 추이(FQ4 -> FQ1)와 알트 추정 가로선을 그린다."""
+    timeline = backend.consensus_timeline_table(view, None, result)
+    if len(timeline) == 0:
+        return
+    st.markdown(f"**{view['quarter']} 매출 컨센서스 추이와 알트 추정**")
+    chart = (
+        alt.Chart(timeline)
+        .mark_line(interpolate="step-after")
+        .encode(
+            x=alt.X("date:T", title="기준일"),
+            y=alt.Y("revenue_trillion:Q", title="매출 (조 원)", scale=alt.Scale(zero=False)),
+            color=alt.Color("kind:N", title=None, scale=alt.Scale(domain=["컨센서스", "알트 추정"],
+                                                                  range=["#E45756", "#4C78A8"])),
+            strokeDash=alt.StrokeDash("kind:N", legend=None, scale=alt.Scale(domain=["컨센서스", "알트 추정"],
+                                                                             range=[[1, 0], [6, 4]])),
+            tooltip=[alt.Tooltip("date:T", title="기준일"), alt.Tooltip("kind:N", title="구분"),
+                     alt.Tooltip("revenue_trillion:Q", title="조 원", format=",.2f")],
+        )
+        .properties(height=260)
+    )
+    st.altair_chart(chart, width="stretch")
+    st.caption("- 컨센서스: FnGuide 일별 FQ1~FQ4 값 중 이 분기를 가리키는 값을 이어 그림 (멀리 있을수록 FQ4)")
+
+
+def _show_quarter_track(result: dict) -> None:
+    """과거 분기의 t3 시점 실제 매출, 알트 추정(범위), 컨센서스와 예측 대상 분기의 현재 값을 그래프와 사후 검증 표로 보여 준다.
+
+    과거 분기(t3 사후 재계산)는 채운 점과 선, 예측 대상 분기(실적 발표 전 현재 예측)는 속이 빈 마름모와 점선 범위로
+    구분한다. 두 종류는 기준 시점이 달라 선으로 잇지 않는다.
+    """
+    track = backend.quarter_track_table(result)
+    if len(track) == 0:
+        return
+    st.markdown("**분기별 실제 매출 · 알트 추정 · 컨센서스**")
+    long = backend.track_chart_long(track)
+    labels = list(backend.TRACK_SERIES_LABELS.values())
+    color = alt.Color("series:N", title=None, scale=alt.Scale(domain=labels, range=["#333333", "#4C78A8", "#E45756"]))
+    tooltip = [alt.Tooltip("quarter:O", title="분기"), alt.Tooltip("series:N", title="구분"),
+               alt.Tooltip("stage:N", title="기준"), alt.Tooltip("trillion:Q", title="조 원", format=",.2f")]
+    x = alt.X("quarter:O", title="분기")
+    y = alt.Y("trillion:Q", title="매출 (조 원)")
+    past = alt.Chart(long).transform_filter(alt.datum.stage == backend.STAGE_T3)
+    current = alt.Chart(long).transform_filter(alt.datum.stage == backend.STAGE_CURRENT)
+    alt_only = alt.datum.series == labels[1]
+    layers = [
+        past.transform_filter(alt_only).mark_rule(opacity=0.5, strokeWidth=6).encode(
+            x=x, y="lower:Q", y2="upper:Q", color=color),
+        current.transform_filter(alt_only).mark_rule(opacity=0.6, strokeWidth=2, strokeDash=[4, 3]).encode(
+            x=x, y="lower:Q", y2="upper:Q", color=color),
+        past.mark_line(point=alt.OverlayMarkDef(filled=True, size=50)).encode(x=x, y=y, color=color, tooltip=tooltip),
+        current.mark_point(shape="diamond", filled=False, size=150, strokeWidth=2).encode(
+            x=x, y=y, color=color, tooltip=tooltip),
+    ]
+    st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
+    summary = backend.track_summary(track)
+    st.dataframe(backend.track_display_table(track), hide_index=True)
+    st.caption(
+        "- 채운 점과 선: 실적이 나온 분기를 t3(분기 종료 다음 달 16일) 시점으로 지금 자료로 다시 계산한 값 (사후 재계산). "
+        "컨센서스는 t3 직전 영업일 값, 알트는 3개월 수출 반영 값\n"
+        "- 속이 빈 마름모와 점선 범위: 실적 발표 전 예측 대상 분기의 현재 값 (알트는 지금 반영된 개월 수 기준, "
+        "컨센서스는 예측 실행일 이전 최신 값). 기준 시점이 달라 선으로 잇지 않는다\n"
+        f"- 사후 검증 요약(검증 기준 평가 기간 {_md_tilde(summary['eval_period'])} 중 자료가 있는 {summary['scored']}/"
+        f"{summary['eval_total']}개 분기, {_md_tilde(summary['quarters'])}): 알트 판정 적중 {summary['alt_hits']}개 · "
+        f"'항상 부합' 기준선 {summary['baseline_hits']}개 (보고용, 합격 기준 아님)\n"
+        "- 실적 서프라이즈: 실적 ÷ 컨센서스 - 1이 ±5.3%(검증 기준의 t3 컨센서스 MAPE) 밖이면 상회·하회"
+    )
+    if summary["scored"] < summary["eval_total"]:
+        st.caption(
+            "- 평가 기간 전체를 채우려면 2021-01부터의 수출·환율 자료가 필요: "
+            "`python backend.py --full-refresh --start 2021-01`"
+        )
+
+
+def _md_tilde(text: str) -> str:
+    """마크다운에서 "~"가 취소선으로 바뀌지 않게 이스케이프한다."""
+    return str(text).replace("~", "\\~")
+
+
+# =============================================================================
 # C. 수출 현황 (담당: 신해성)
 # =============================================================================
 def render_exports(upload: dict) -> None:
@@ -454,5 +639,6 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 # =============================================================================
 upload = load_upload()
 result = render_forecast(upload)
+render_consensus(result)
 render_exports(upload)
 render_details(upload, result)
