@@ -16,10 +16,20 @@
 5. 화면 문장은 개조식으로 쓴다: 핵심을 앞에, 한 줄에 한 가지, 명사형 종결("~ 전망", "~ 필요").
 """
 
+import os
+
 import altair as alt
 import streamlit as st
 
-import backend
+# 배포 사이트(Streamlit Cloud)는 .env 대신 앱 Settings > Secrets에 키를 둔다. backend를 불러오기 전에 환경 변수로 옮긴다
+try:
+    for _name in ("ANTHROPIC_API_KEY", "USE_MOCK", "LLM_MODEL"):
+        if _name in st.secrets and not os.getenv(_name):
+            os.environ[_name] = str(st.secrets[_name])
+except Exception:  # secrets.toml이 없으면(로컬) .env만 쓴다
+    pass
+
+import backend  # noqa: E402
 
 st.set_page_config(page_title="알트(ALT) 수출 기업 매출 분석", layout="wide")
 st.title("알트(ALT): 수출 기업 매출 분석 종합 서비스")
@@ -34,6 +44,17 @@ with st.sidebar:
         "- 수출 품목: 메모리 반도체(HS 854232)"
     )
     st.caption("기업 추가 = 생산 거점 시군구 + HS 코드 + 확정 매출 3가지 등록 (현재 구현, 검증은 SK하이닉스 1곳)")
+    st.divider()
+    _llm = backend.llm_connection_status()
+    st.markdown("**증권사 리포트 자동 수집**")
+    st.caption(f"- Claude 연결: {_llm['label']}")
+    if st.button("지금 수집", key="reports_collect_now", help="- 네이버 금융 리서치 새 리포트 → 매출 추정 추출 → 검증 → 리포트 표에 추가\n- 1~2분 걸릴 수 있음"):
+        with st.spinner("리포트 수집 중"):
+            try:
+                _collected = backend.collect_reports_now()
+                st.success(f"추가 {_collected['added']}건 · 확인 필요 {_collected['failed']}건")
+            except ValueError as exc:
+                st.error(f"- 수집 실패: {exc}")
     st.divider()
 
 

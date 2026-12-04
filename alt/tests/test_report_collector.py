@@ -165,3 +165,14 @@ def test_collect_network_error(data_dir):
 
     result = rc.collect(data_dir, session=Broken(), now=datetime(2026, 12, 4, 7, 40))
     assert result["failed"] == 1 and "목록 읽기 실패" in result["log"]["reason"].iloc[0]
+
+
+def test_llm_connection_status(monkeypatch):
+    from hynix_nowcast import llm_module
+
+    monkeypatch.setattr(llm_module, "USE_MOCK", False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    status = backend.llm_connection_status()
+    assert status["connected"] is True and "sk-test" not in status["label"]
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert backend.llm_connection_status()["connected"] is False

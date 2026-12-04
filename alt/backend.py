@@ -661,6 +661,37 @@ def reports_display_table(
     return pd.DataFrame(columns)
 
 
+def llm_connection_status() -> dict:
+    """Claude API 연결 상태 (화면 표시용, 키 값은 돌려주지 않는다).
+
+    Returns:
+        {"connected": bool, "model": str, "label": str}. USE_MOCK=false이고 키가 있으면 connected.
+    """
+    has_key = bool((os.getenv(llm_module.ANTHROPIC_API_KEY_ENV) or "").strip())
+    connected = (not llm_module.USE_MOCK) and has_key
+    if connected:
+        label = f"연결됨 ({llm_module.CLAUDE_MODEL_NAME})"
+    elif not has_key:
+        label = "키 없음 → 표 규칙만 사용 (.env에 ANTHROPIC_API_KEY)"
+    else:
+        label = "mock 모드 (.env에 USE_MOCK=false)"
+    return {"connected": connected, "model": llm_module.CLAUDE_MODEL_NAME, "label": label}
+
+
+def collect_reports_now(data_dir: Path = DEFAULT_DATA_DIR, pages: int = 2) -> dict:
+    """증권사 리포트 자동 수집을 바로 실행한다 (report_collector.collect, 사이드바 '지금 수집' 버튼).
+
+    Returns:
+        {"added": int, "skipped": int, "failed": int, "log": DataFrame}.
+
+    Raises:
+        ValueError: reports.csv가 계약을 어기는 경우 (load_reports 메시지).
+    """
+    from hynix_nowcast import report_collector
+
+    return report_collector.collect(Path(data_dir), pages=pages)
+
+
 def collect_status(data_dir: Path = DEFAULT_DATA_DIR) -> dict | None:
     """리포트 자동 수집 기록(data/reports_collect_log.csv)의 마지막 실행 요약 (화면 표시용).
 
