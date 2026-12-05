@@ -21,7 +21,8 @@ import streamlit as st
 import backend
 
 st.set_page_config(page_title="알트(ALT) 대시보드", layout="wide")
-st.title("알트(ALT): SK하이닉스 분기 매출 나우캐스팅")
+st.title("알트(ALT): 기업 매출 분석 종합 서비스")
+st.caption("첫 사례: SK하이닉스")
 st.caption(backend.DISCLAIMER)
 
 
@@ -209,7 +210,8 @@ def _show_forecast_metrics(facts: dict) -> None:
     col1.metric(
         f"{facts['quarter']} 예상 매출",
         facts["estimate"],
-        help="최근 4개 분기의 '매출 ÷ 원화 환산 수출' 비율 평균을 이번 분기 수출에 곱해 추정했습니다.",
+        help="최근 4개 분기의 '매출 ÷ 원화 환산 수출' 비율로 적용 비율을 정해 이번 분기 수출에 곱해 추정했습니다. "
+        "적용 비율은 평균, 최근 값, 추세 연장 세 규칙 중 지난 분기들에서 오차가 가장 작았던 규칙으로 정합니다.",
     )
     col2.metric("예상 범위", facts["range"], help="같은 방식으로 과거 분기를 추정했을 때 오차의 60%가 들어온 폭을 중앙값 양쪽에 적용한 범위입니다. 반영된 수출 개월이 적을수록 넓어집니다.")
     col3.metric("직전 분기 대비", facts["qoq"], help="직전 분기 확정 매출과 비교한 예상 매출의 변화율입니다.")
@@ -228,7 +230,7 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
     """run_forecast가 낸 오류의 원인과 확인할 곳을 보여 준다."""
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter} 매출을 예측하지 못했습니다.**\n\n원인: 확정 분기 매출 파일(data/actuals.csv)을 찾을 수 없습니다.", icon="🚫")
-        st.markdown("- 확인할 곳: week11 폴더의 `data` 안에 `actuals.csv`가 있는지, 이름이 바뀌지 않았는지 확인해 주세요.")
+        st.markdown("- 확인할 곳: 저장소 `alt/data` 폴더 안에 `actuals.csv`가 있는지, 이름이 바뀌지 않았는지 확인해 주세요.")
     else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이라 그대로 보여 준다
         st.error(f"**{quarter} 매출을 예측하지 못했습니다.**\n\n원인: {exc}", icon="🚫")
         st.markdown("- 확인할 곳: `data/actuals.csv`의 형식이나 `data/transcripts/`의 컨콜 파일 인코딩을 확인해 주세요.")

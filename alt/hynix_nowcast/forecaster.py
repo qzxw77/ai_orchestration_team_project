@@ -17,7 +17,7 @@ import pandas as pd
 ALLOWED_REGIONS = ("이천시", "청주시")
 MONTHS_PER_QUARTER = 3
 RATIO_WINDOW = 4
-# 기준 분기 비율로 대상 분기 비율을 정하는 규칙. 기본값 drift의 근거는 backtest_ratio_rule.py와 README 참고
+# 기준 분기 비율로 대상 분기 비율을 정하는 규칙. 기본값은 auto(DEFAULT_RATIO_RULE), 근거는 backtest_ratio_rule.py와 README "비율 규칙" 참고
 RATIO_RULE_AVG = "avg"      # 기준 분기 비율의 평균 (12주차까지의 방식)
 RATIO_RULE_LAST = "last"    # 가장 최근 기준 분기의 비율
 RATIO_RULE_DRIFT = "drift"  # 가장 최근 비율 x exp(기준 분기 사이 로그 비율 변화의 평균): 비율 추세를 한 분기 연장

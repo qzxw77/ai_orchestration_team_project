@@ -10,7 +10,7 @@
     - IS/OOS 고정 분할: IS 기간(--split 이전 달)에서 MAPE가 가장 낮은 규칙을 골라 OOS 기간 성능을 잰다
     - auto: 매 시점 그때까지 발표된 분기로 규칙을 고르므로 그 자체가 워크포워드(확장 윈도) 검증이다
 
-실행 (alt_backend_week11 폴더에서):
+실행 (alt 폴더에서):
     python backtest_ratio_rule.py                  # samples/exports_normal.csv, data/fx.csv, data/actuals.csv
     python backtest_ratio_rule.py --exports data/exports.csv
 """

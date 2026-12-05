@@ -351,6 +351,23 @@ def test_cf06_convert_roundtrip(tmp_path):
     assert summary["rows"] == 8 and summary["quarters"] == 4
     table = data_loader.load_consensus(summary["out"])
     assert table["consensus_revenue_krw"].max() == 36_100_000_000_000.0
+    assert set(table["checked_by"]) == {"확인필요"}
+
+
+def test_cf07_convert_checked_by(tmp_path):
+    import convert_fnguide
+
+    from datetime import datetime
+
+    excel = _write_fnguide_excel(tmp_path / "fn.xlsx", [(datetime(2025, 12, 1), 305000.0, 330000.0, 350000.0, 360000.0)])
+    actuals = tmp_path / "actuals.csv"
+    ACTUALS.to_csv(actuals, index=False)
+    out = tmp_path / "consensus.csv"
+    summary = convert_fnguide.convert(excel, out, actuals, None, None, checked_by=" SDH ")
+    assert set(data_loader.load_consensus(summary["out"])["checked_by"]) == {"SDH"}
+    for bad in ("", "  ", "A,B", 'A"B', "A\nB"):
+        with pytest.raises(ValueError, match="확인자 형식 오류"):
+            convert_fnguide.convert(excel, out, actuals, None, None, checked_by=bad)
 
 
 # --- compare_actual (CA) ---------------------------------------------------------

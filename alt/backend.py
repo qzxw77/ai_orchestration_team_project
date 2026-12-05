@@ -1,4 +1,4 @@
-"""알트(ALT) SK하이닉스 분기 매출 나우캐스팅: 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
+"""알트(ALT) 기업 매출 분석 종합 서비스(첫 사례 SK하이닉스): 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
 
     python backend.py                    수출, 환율을 API로 갱신(이어 받기)한 뒤 자료가 있는 가장 최근 분기를 예측
     python backend.py --check-api        요청 2번으로 키와 응답 형식만 확인 (저장 안 함)
@@ -1167,7 +1167,7 @@ def main() -> None:
     Returns:
         None.
     """
-    parser = argparse.ArgumentParser(description="알트(ALT) SK하이닉스 분기 매출 나우캐스팅")
+    parser = argparse.ArgumentParser(description="알트(ALT) 기업 매출 분석 종합 서비스 (첫 사례 SK하이닉스)")
     parser.add_argument("--quarter", help="대상 분기 YYYYQn (생략하면 자료가 있는 가장 최근 분기)")
     parser.add_argument("--no-refresh", action="store_true", help="API를 부르지 않고 저장된 자료로만 예측")
     parser.add_argument("--full-refresh", action="store_true", help="저장된 자료와 상관없이 처음부터 다시 수집")
