@@ -1,16 +1,18 @@
-"""알트(ALT) SK하이닉스 분기 매출 나우캐스팅: 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
+"""알트(ALT) 기업 매출 분석 종합 서비스(첫 사례 SK하이닉스): 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
 
     python backend.py                    수출, 환율을 API로 갱신(이어 받기)한 뒤 자료가 있는 가장 최근 분기를 예측
     python backend.py --check-api        요청 2번으로 키와 응답 형식만 확인 (저장 안 함)
     python backend.py --quarter 2026Q3   대상 분기 지정
     python backend.py --no-refresh       API를 부르지 않고 data/에 저장된 자료로만 예측
     python backend.py --full-refresh     저장된 자료와 상관없이 처음부터 다시 수집
+    python backend.py --full-refresh --start 2021-01   2021-01부터 다시 수집 (검증 기간 2023Q1~ 전체 사후 검증용)
 
 필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY, data/actuals.csv. 실제 LLM은 USE_MOCK=false와 ANTHROPIC_API_KEY가 있어야 쓴다 (기본은 mock).
 아래 단계 함수는 화면에 출력하지 않고 결과만 돌려주므로 Streamlit app.py가 `import backend`로 그대로 불러 쓴다.
     refresh_data, check_api, run_forecast, read_exports, read_uploaded_csv, import_exports,
     exports_chart_table, list_target_quarters, default_target_quarter
     quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
+    run_consensus, quarter_track_table, track_summary, consensus_timeline_table, consensus_display_table (컨센서스 비교)
 계산과 CSV는 원, 달러 단위 숫자 그대로 두고, 단위 변환과 자릿수 표시는 표시용 표와 출력에서만 한다.
 """
 
@@ -52,11 +54,13 @@ STRING_COLUMNS = ("ym", "region", "hs_code", "date", "quarter", "as_of", "collec
 # =============================================================================
 # 단계 함수 (화면 출력 없음)
 # =============================================================================
-def refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, full: bool = False) -> dict:
+def refresh_data(
+    data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, full: bool = False, start_ym: str | None = None
+) -> dict:
     """[데이터 갱신] ECOS 환율과 관세청 수출을 받아 저장 표와 합치고 data/에 저장한다.
 
     저장된 자료가 있으면 이어서 받는다: 수출은 마지막 달의 REFRESH_OVERLAP_MONTHS개월 전부터, 환율은 마지막 날부터.
-    첫 실행이나 full=True면 COLLECT_START_YM, COLLECT_START_DATE부터 받는다.
+    첫 실행이나 full=True면 COLLECT_START_YM, COLLECT_START_DATE부터 받는다 (start_ym을 주면 그 달 1일부터).
     관세청 원자료는 정제 전에 data/raw_exports_last.csv로 저장해, 정제가 실패해도 받은 값을 열어 볼 수 있다.
     한쪽이 RuntimeError(키 없음, API 실패)로 실패하면 warnings에 남기고 다른 쪽을 계속한다.
 
@@ -64,6 +68,8 @@ def refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, f
         data_dir: data 폴더 경로.
         today: 수집 끝 날짜. None이면 오늘.
         full: True면 저장된 자료와 상관없이 처음부터 다시 받는다.
+        start_ym: 수집 시작 달 "YYYY-MM". None이면 COLLECT_START_YM. 검증 기간(2023Q1~)을 모두 추정하려면 "2021-01"
+            (기준 분기 4개와 범위용 과거 오차 3개 이상이 필요하다).
 
     Returns:
         dict
@@ -77,12 +83,16 @@ def refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, f
         ValueError: 관세청 응답의 열이나 값 형식이 예상과 달라 정제할 수 없을 때. 수출은 저장하지 않는다(환율은 저장됨).
     """
     today = today or date.today()
+    collect_ym = start_ym or COLLECT_START_YM
+    if not data_loader.YM_PATTERN.fullmatch(collect_ym):
+        raise ValueError(f"수집 시작 달 형식 오류: {collect_ym!r} (YYYY-MM)")
+    collect_date = f"{collect_ym}-01"
     paths = _paths(data_dir)
     warnings: list[str] = []
     calls_before = dict(data_loader.API_CALLS)
 
     fx = _read_table(paths["fx"], data_loader.FX_COLUMNS, float_columns=("usdkrw",))
-    fx_start = COLLECT_START_DATE if full or len(fx) == 0 else max(COLLECT_START_DATE, fx["date"].max())
+    fx_start = collect_date if full or len(fx) == 0 else max(collect_date, fx["date"].max())
     fx_start = min(fx_start, today.strftime("%Y-%m-%d"))
     fx_period = f"{fx_start}~{today:%Y-%m-%d}"
     fx_added = None
@@ -97,9 +107,9 @@ def refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, f
         fx_added = len(fx) - before
 
     exports = read_exports(data_dir)
-    exports_start = COLLECT_START_YM
+    exports_start = collect_ym
     if not full and len(exports) > 0:
-        exports_start = max(COLLECT_START_YM, _shift_ym(exports["ym"].max(), -REFRESH_OVERLAP_MONTHS))
+        exports_start = max(collect_ym, _shift_ym(exports["ym"].max(), -REFRESH_OVERLAP_MONTHS))
     exports_period = f"{exports_start}~{today:%Y-%m}"
     exports_added = None
     try:
@@ -475,13 +485,372 @@ def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None
 
 
 # =============================================================================
+# 컨센서스 비교 (E구역)
+# =============================================================================
+# 검증 기준 문서의 평가 시점 t3 = 분기 종료 다음 달 16일. 컨센서스는 그 전날까지의 마지막 값(직전 영업일)을 쓴다
+T3_DAY = 16
+POSTHOC_NOTE = "사후 재계산"
+
+
+def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR, actuals: pd.DataFrame | None = None) -> dict:
+    """[컨센서스 비교] data/consensus.csv에서 대상 분기의 최신 컨센서스를 골라 알트 예상 범위와 비교한다.
+
+    대상 분기 실적이 이미 actuals에 있으면 알트 추정과 실적도 비교한다 (이때 알트 값은 사후 재계산).
+
+    Args:
+        forecast: run_forecast 결과의 result["forecast"].
+        as_of: run_forecast 결과의 result["as_of"] (예측과 같은 시점으로 비교, 그 뒤 기준일은 쓰지 않는다).
+        data_dir: data 폴더 경로.
+        actuals: run_forecast 결과의 result["actuals"]. None이면 실적 비교를 하지 않는다.
+
+    Returns:
+        dict
+            quarter, as_of (str), timepoint (str|None: "t1", "t2", "t3")
+            consensus (dict: preprocess.select_consensus 결과), comparison (dict: forecaster.compare_consensus 결과)
+            actual (dict: forecaster.compare_actual 결과)
+            facts (dict[str, str] 11개: quarter, estimate, range, consensus, consensus_date, source, gap,
+                   band_width, verdict, timepoint, actual_error. 값이 없으면 "-")
+            history (DataFrame: 대상 분기의 consensus_date <= as_of 기록, 기준일 오름차순)
+
+    Raises:
+        FileNotFoundError: data/consensus.csv가 없을 때.
+        ValueError: load_consensus 메시지 그대로.
+    """
+    table = data_loader.load_consensus(str(_paths(data_dir)["consensus"]))
+    forecast = forecast if isinstance(forecast, dict) else {}
+    quarter = forecast.get("quarter")
+    consensus = preprocess.select_consensus(table, quarter, as_of)
+    comparison = forecaster.compare_consensus(forecast, consensus)
+    actual = forecaster.compare_actual(forecast, _actual_record(actuals, quarter))
+    timepoint = forecaster.timepoint_label(forecast.get("months_available"))
+    history = (
+        table.loc[(table["quarter"] == quarter) & (table["consensus_date"] <= str(as_of))]
+        .sort_values("consensus_date", kind="stable")
+        .reset_index(drop=True)
+    )
+    band = comparison["band_width_pctp"]
+    facts = {
+        "quarter": quarter if isinstance(quarter, str) else "-",
+        "estimate": _krw_text(forecast.get("estimate_krw")),
+        "range": _range_text(forecast.get("lower_krw"), forecast.get("upper_krw")),
+        "consensus": _krw_text(consensus["consensus_revenue_krw"]),
+        "consensus_date": consensus["consensus_date"] or "-",
+        "source": consensus["source"] or "-",
+        "gap": _pct_text(comparison["gap_pct"]),
+        "band_width": "-" if band is None else f"{band:.1f}%p",
+        "verdict": comparison["verdict"],
+        "timepoint": timepoint or "-",
+        "actual_error": _pct_text(actual["error_pct"]),
+    }
+    return {
+        "quarter": quarter,
+        "as_of": as_of,
+        "timepoint": timepoint,
+        "consensus": consensus,
+        "comparison": comparison,
+        "actual": actual,
+        "facts": facts,
+        "history": history,
+    }
+
+
+def consensus_display_table(history: pd.DataFrame) -> pd.DataFrame:
+    """컨센서스 기록 표를 화면용 문자열 표로 바꾼다 (계산과 저장에 쓰지 않는다).
+
+    Returns:
+        열이 기준일, 컨센서스(조 원), 출처인 새 DataFrame. 0행이면 0행.
+    """
+    return pd.DataFrame(
+        {
+            "기준일": history["consensus_date"].astype(str),
+            "컨센서스(조 원)": history["consensus_revenue_krw"].map(
+                lambda value: _number_text(value / KRW_PER_TRILLION, 2)
+            ),
+            "출처": history["source"].astype(str),
+        }
+    )
+
+
+TRACK_COLUMNS = (
+    "quarter", "t3_date", "actual_trillion", "alt_trillion", "lower_trillion", "upper_trillion",
+    "consensus_trillion", "verdict", "surprise", "hit", "stage", "basis_date", "timepoint",
+)
+STAGE_T3 = "t3"            # 실적이 나온 과거 분기: t3 시점으로 다시 계산한 값 (사후 재계산)
+STAGE_CURRENT = "현재"     # 실적 발표 전 예측 대상 분기: 예측 실행일 기준 값
+# 팀 검증 기준 문서의 평가 기간 (2022년은 개발 기간이라 사후 검증 요약에서 뺀다)
+EVAL_START_QUARTER = "2023Q1"
+EVAL_END_QUARTER = "2026Q2"
+
+
+def quarter_track_table(forecast_result: dict | None, data_dir: Path = DEFAULT_DATA_DIR) -> pd.DataFrame:
+    """과거 분기를 검증 기준의 t3 시점으로 다시 계산해 실적, 알트, 컨센서스, 판정, 적중을 한 표로 모은다 (사후 검증).
+
+    t3 = 분기 종료 다음 달 16일. 알트는 3개월 수출이 모두 반영된 추정(estimate_revenue를 분기마다 다시 부름,
+    대상 분기와 그 뒤 실적은 쓰지 않음), 컨센서스는 consensus_date < t3인 마지막 값이다.
+    실적 서프라이즈는 forecaster.classify_surprise(±5.3%), 적중은 알트 판정과 서프라이즈 구분이 같은 경우.
+    아직 실적이 없는 예측 대상 분기는 마지막 행에 as_of 이전 최신 컨센서스로 넣는다 (actual, surprise, hit 비움).
+    이 행의 알트는 t3가 아니라 지금 예측값이므로 stage="현재", basis_date=as_of, timepoint는 반영 개월 수(t1~t3)다.
+
+    Returns:
+        열이 TRACK_COLUMNS인 새 DataFrame. 금액은 조 원 float(없으면 NaN), verdict와 surprise는 문자열(없으면 None),
+        hit는 bool 또는 None, stage는 "t3" 또는 "현재", basis_date는 값을 고른 기준일("YYYY-MM-DD").
+        예측 결과가 없으면 0행. consensus.csv가 없거나 잘못되면 컨센서스 없이 만든다.
+    """
+    columns = list(TRACK_COLUMNS)
+    if not isinstance(forecast_result, dict) or forecast_result.get("quarterly") is None:
+        return pd.DataFrame(columns=columns)
+    quarterly, actuals = forecast_result["quarterly"], forecast_result["actuals"]
+    try:
+        consensus = data_loader.load_consensus(str(_paths(data_dir)["consensus"]))
+    except (FileNotFoundError, ValueError):
+        consensus = None
+    rows: list[dict] = []
+    for record in actuals.to_dict("records"):
+        quarter = record["quarter"]
+        forecast = forecaster.estimate_revenue(quarterly, actuals, quarter, exports_df=forecast_result.get("exports"))
+        if forecast["status"] != forecaster.FORECAST_STATUS_OK or forecast["months_available"] != 3:
+            continue
+        t3 = t3_date(quarter)
+        consensus_krw = _quarter_consensus_krw(consensus, quarter, _shift_date(t3, -1))
+        verdict = _verdict_against(forecast, consensus_krw)
+        actual_krw = float(record["revenue_krw"])
+        surprise = forecaster.classify_surprise(actual_krw, consensus_krw)
+        hit = None
+        if surprise is not None and verdict in forecaster.VERDICT_TO_SURPRISE:
+            hit = forecaster.VERDICT_TO_SURPRISE[verdict] == surprise
+        rows.append({**_track_row(quarter, t3, actual_krw, forecast, consensus_krw, verdict, surprise, hit),
+                     "stage": STAGE_T3, "basis_date": t3, "timepoint": "t3"})
+    target = forecast_result.get("forecast") or {}
+    if forecast_result.get("status") == forecaster.FORECAST_STATUS_OK and target.get("quarter") not in set(actuals["quarter"]):
+        consensus_krw = _quarter_consensus_krw(consensus, target["quarter"], str(forecast_result.get("as_of")))
+        verdict = _verdict_against(target, consensus_krw)
+        rows.append({
+            **_track_row(target["quarter"], t3_date(target["quarter"]), None, target, consensus_krw, verdict, None, None),
+            "stage": STAGE_CURRENT,
+            "basis_date": str(forecast_result.get("as_of")),
+            "timepoint": forecaster.timepoint_label(target.get("months_available")),
+        })
+    return pd.DataFrame(rows, columns=columns)
+
+
+def track_summary(track: pd.DataFrame) -> dict:
+    """사후 검증 표에서 검증 기준의 평가 기간(2023Q1~2026Q2) 분기만 골라 적중 수와 "항상 부합" 기준선 적중 수를 센다.
+
+    보고만 한다 (합격 기준이 아니다). 평가 기간 밖 분기(2022년 개발 기간, 2026Q3 이후)는 표에는 보이지만 요약에서 뺀다.
+
+    Returns:
+        dict: scored(int: 평가 기간 중 판정과 실적 서프라이즈가 모두 있는 분기 수), alt_hits(int),
+        baseline_hits(int: 서프라이즈가 부합인 분기 수), quarters(str: 실제로 센 첫~끝 분기 또는 "-"),
+        eval_period(str: "2023Q1~2026Q2"), eval_total(int: 평가 기간 분기 수 14).
+    """
+    period = f"{EVAL_START_QUARTER}~{EVAL_END_QUARTER}"
+    total = (int(EVAL_END_QUARTER[:4]) - int(EVAL_START_QUARTER[:4])) * 4 + int(EVAL_END_QUARTER[5]) - int(EVAL_START_QUARTER[5]) + 1
+    in_period = (track["quarter"] >= EVAL_START_QUARTER) & (track["quarter"] <= EVAL_END_QUARTER) if len(track) else None
+    scored = track.loc[in_period & track["hit"].notna()] if len(track) else track
+    if len(scored) == 0:
+        return {"scored": 0, "alt_hits": 0, "baseline_hits": 0, "quarters": "-", "eval_period": period, "eval_total": total}
+    return {
+        "scored": int(len(scored)),
+        "alt_hits": int(sum(bool(value) for value in scored["hit"])),
+        "baseline_hits": int((scored["surprise"] == forecaster.SURPRISE_IN_LINE).sum()),
+        "quarters": f"{scored['quarter'].iloc[0]}~{scored['quarter'].iloc[-1]}",
+        "eval_period": period,
+        "eval_total": total,
+    }
+
+
+def track_display_table(track: pd.DataFrame) -> pd.DataFrame:
+    """사후 검증 표를 화면용 문자열 표로 바꾼다.
+
+    Returns:
+        열이 분기, 기준, 실적, 알트(범위), 컨센서스, 알트 판정, 실적 서프라이즈, 적중인 새 DataFrame (조 원).
+        기준은 과거 분기 "t3 2025-04-16", 예측 대상 분기 "현재 예측 2026-12-04 (t1)".
+    """
+    def trillion(value: object) -> str:
+        return _number_text(value, 2)
+
+    def hit_text(value: object) -> str:
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return "-"
+        return "O" if bool(value) else "X"
+
+    return pd.DataFrame(
+        {
+            "분기": track["quarter"],
+            "기준": [
+                f"t3 {basis}" if stage == STAGE_T3 else f"현재 예측 {basis} ({timepoint or '-'})"
+                for stage, basis, timepoint in zip(track["stage"], track["basis_date"], track["timepoint"])
+            ],
+            "실적": track["actual_trillion"].map(trillion),
+            "알트(범위)": [
+                f"{trillion(alt)} ({trillion(lower)}~{trillion(upper)})"
+                for alt, lower, upper in zip(track["alt_trillion"], track["lower_trillion"], track["upper_trillion"])
+            ],
+            "컨센서스": track["consensus_trillion"].map(trillion),
+            "알트 판정": track["verdict"].fillna("-"),
+            "실적 서프라이즈": track["surprise"].fillna("-"),
+            "적중": track["hit"].map(hit_text),
+        }
+    )
+
+
+TRACK_SERIES_LABELS = {
+    "actual_trillion": "실제 매출",
+    "alt_trillion": "알트 추정",
+    "consensus_trillion": "컨센서스",
+}
+
+
+def track_chart_long(track: pd.DataFrame) -> pd.DataFrame:
+    """사후 검증 표를 차트용 긴 표로 바꾼다 (화면 차트 전용).
+
+    Returns:
+        열이 quarter, series(TRACK_SERIES_LABELS 값), stage("t3", "현재"), trillion(float),
+        lower, upper(float: 알트 행만, 나머지 NaN)인 새 DataFrame. 값이 없는 칸은 뺀다.
+    """
+    rows: list[dict] = []
+    for record in track.to_dict("records"):
+        for column, label in TRACK_SERIES_LABELS.items():
+            value = record[column]
+            if value is None or pd.isna(value):
+                continue
+            is_alt = column == "alt_trillion"
+            rows.append({
+                "quarter": record["quarter"],
+                "series": label,
+                "stage": record["stage"],
+                "trillion": float(value),
+                "lower": float(record["lower_trillion"]) if is_alt else float("nan"),
+                "upper": float(record["upper_trillion"]) if is_alt else float("nan"),
+            })
+    return pd.DataFrame(rows, columns=["quarter", "series", "stage", "trillion", "lower", "upper"])
+
+
+def consensus_timeline_table(
+    consensus_view: dict | None, reports_view: dict | None, forecast_result: dict | None
+) -> pd.DataFrame:
+    """대상 분기의 일별 컨센서스 추이(FQ4 -> FQ1), 증권사 리포트 추정, 알트 추정을 날짜 축 한 표로 모은다 (화면 차트용).
+
+    시그니처는 리포트 브랜치(feat/export-company-consensus-reports)와 같다. 리포트 기능이 없으면 reports_view=None.
+
+    Returns:
+        열이 kind("컨센서스", "증권사", "알트 추정"), name, date(str "YYYY-MM-DD"), revenue_trillion(float)인 새 DataFrame.
+        알트 추정은 컨센서스 첫 날짜와 예측 실행일 두 점(가로선)으로 넣는다. 날짜 오름차순. 컨센서스가 없으면 0행.
+    """
+    rows: list[dict] = []
+    if consensus_view is not None:
+        history = consensus_view["history"].to_dict("records")
+        for record in history:
+            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
+                         "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
+        as_of = str(consensus_view.get("as_of"))
+        if history and as_of > str(history[-1]["consensus_date"]):  # 마지막 값이 예측 실행일까지 유지됨을 선으로 보여 준다
+            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": as_of,
+                         "revenue_trillion": float(history[-1]["consensus_revenue_krw"]) / KRW_PER_TRILLION})
+    if reports_view is not None:
+        for record in reports_view["table"].to_dict("records"):
+            rows.append({"kind": "증권사", "name": str(record["broker"]), "date": str(record["published_date"]),
+                         "revenue_trillion": float(record["report_revenue_krw"]) / KRW_PER_TRILLION})
+    if rows and isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
+        estimate = forecast_result["forecast"]["estimate_krw"] / KRW_PER_TRILLION
+        first = min(row["date"] for row in rows)
+        for when in (first, str(forecast_result.get("as_of", first))):
+            rows.append({"kind": "알트 추정", "name": "알트 추정", "date": when, "revenue_trillion": float(estimate)})
+    table = pd.DataFrame(rows, columns=["kind", "name", "date", "revenue_trillion"])
+    return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
+
+
+def trillion_text(value: object) -> str:
+    """원 단위 금액을 "104.6조 원"으로 표시한다 (화면 표시용). 값이 없으면 "-"."""
+    return _krw_text(value)
+
+
+def t3_date(quarter: str) -> str:
+    """검증 기준의 평가 시점 t3(분기 종료 다음 달 16일)를 "YYYY-MM-DD"로 돌려준다. 예: 2025Q4 -> 2026-01-16."""
+    _validate_quarter(quarter)
+    year, number = int(quarter[:4]), int(quarter[5])
+    month = number * 3 + 1
+    if month > 12:
+        year, month = year + 1, 1
+    return date(year, month, T3_DAY).isoformat()
+
+
+def _actual_record(actuals: pd.DataFrame | None, quarter: object) -> dict | None:
+    """actuals 표에서 분기 한 행을 {"quarter", "revenue_krw"}로 꺼낸다. 없으면 None."""
+    if actuals is None or not isinstance(quarter, str):
+        return None
+    rows = actuals.loc[actuals["quarter"] == quarter]
+    if len(rows) == 0:
+        return None
+    return {"quarter": quarter, "revenue_krw": float(rows["revenue_krw"].iloc[0])}
+
+
+def _verdict_against(forecast: dict, consensus_krw: float | None) -> str:
+    """compare_consensus로 판정만 꺼낸다 (컨센서스가 없으면 비교 불가)."""
+    consensus = {"status": preprocess.CONSENSUS_STATUS_OK if consensus_krw is not None else preprocess.CONSENSUS_STATUS_NONE,
+                 "consensus_revenue_krw": consensus_krw}
+    return forecaster.compare_consensus(forecast, consensus)["verdict"]
+
+
+def _track_row(
+    quarter: str, t3: str, actual_krw: float | None, forecast: dict, consensus_krw: float | None,
+    verdict: str, surprise: str | None, hit: bool | None,
+) -> dict:
+    """사후 검증 표 한 행 (조 원 단위)."""
+    def trillion(value: object) -> float:
+        return float("nan") if value is None else float(value) / KRW_PER_TRILLION
+
+    return {
+        "quarter": quarter,
+        "t3_date": t3,
+        "actual_trillion": trillion(actual_krw),
+        "alt_trillion": trillion(forecast.get("estimate_krw")),
+        "lower_trillion": trillion(forecast.get("lower_krw")),
+        "upper_trillion": trillion(forecast.get("upper_krw")),
+        "consensus_trillion": trillion(consensus_krw),
+        "verdict": verdict,
+        "surprise": surprise,
+        "hit": hit,
+    }
+
+
+def _quarter_consensus_krw(consensus: pd.DataFrame | None, quarter: str, cutoff: str) -> float | None:
+    """consensus 표에서 분기의 cutoff 이전(같은 날 포함) 최신 컨센서스(원)를 찾는다. 없으면 None."""
+    if consensus is None:
+        return None
+    rows = consensus.loc[(consensus["quarter"] == quarter) & (consensus["consensus_date"] <= cutoff)]
+    if len(rows) == 0:
+        return None
+    return float(rows.sort_values("consensus_date", kind="stable")["consensus_revenue_krw"].iloc[-1])
+
+
+def _shift_date(text: str, days: int) -> str:
+    """"YYYY-MM-DD"에서 days일 이동한 날짜 문자열."""
+    return date.fromordinal(date.fromisoformat(text).toordinal() + days).isoformat()
+
+
+def _range_text(lower: object, upper: object) -> str:
+    """하한~상한을 조 원으로 표시한다.
+
+    Returns:
+        "99.2~142.3조 원" 또는 둘 중 하나라도 없으면 "-".
+    """
+    values = []
+    for value in (lower, upper):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or pd.isna(value):
+            return "-"
+        values.append(value / KRW_PER_TRILLION)
+    return f"{values[0]:.1f}~{values[1]:.1f}조 원"
+
+
+# =============================================================================
 # 내부 도우미: 파일
 # =============================================================================
 def _paths(data_dir: Path) -> dict[str, Path]:
     """data 폴더 안의 고정 경로를 모은다.
 
     Returns:
-        {"exports", "fx", "actuals", "forecasts", "transcripts"} -> Path.
+        {"exports", "fx", "actuals", "forecasts", "transcripts", "raw_exports", "consensus"} -> Path.
     """
     data_dir = Path(data_dir)
     return {
@@ -491,6 +860,7 @@ def _paths(data_dir: Path) -> dict[str, Path]:
         "forecasts": data_dir / "forecasts.csv",
         "transcripts": data_dir / "transcripts",
         "raw_exports": data_dir / "raw_exports_last.csv",
+        "consensus": data_dir / "consensus.csv",
     }
 
 
@@ -797,10 +1167,11 @@ def main() -> None:
     Returns:
         None.
     """
-    parser = argparse.ArgumentParser(description="알트(ALT) SK하이닉스 분기 매출 나우캐스팅")
+    parser = argparse.ArgumentParser(description="알트(ALT) 기업 매출 분석 종합 서비스 (첫 사례 SK하이닉스)")
     parser.add_argument("--quarter", help="대상 분기 YYYYQn (생략하면 자료가 있는 가장 최근 분기)")
     parser.add_argument("--no-refresh", action="store_true", help="API를 부르지 않고 저장된 자료로만 예측")
     parser.add_argument("--full-refresh", action="store_true", help="저장된 자료와 상관없이 처음부터 다시 수집")
+    parser.add_argument("--start", metavar="YYYY-MM", help="수집 시작 달 (--full-refresh와 함께. 예: 2021-01)")
     parser.add_argument("--check-api", action="store_true", help="요청 2번으로 키와 응답 형식만 확인 (저장 안 함)")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="data 폴더 경로")
     args = parser.parse_args()
@@ -813,7 +1184,7 @@ def main() -> None:
         return
     try:
         if not args.no_refresh:
-            _print_refresh(refresh_data(args.data_dir, full=args.full_refresh))
+            _print_refresh(refresh_data(args.data_dir, full=args.full_refresh, start_ym=args.start))
         target_quarter = args.quarter or default_target_quarter(args.data_dir)
         mode = "mock (USE_MOCK=true)" if llm_module.USE_MOCK else f"실제 API (USE_MOCK=false, {llm_module.CLAUDE_MODEL_NAME})"
         print(f"\n[LLM] {mode}")

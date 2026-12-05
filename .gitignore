@@ -59,3 +59,6 @@ desktop.ini
 
 # --- 예외: 테스트 고정 자료는 위 규칙과 상관없이 항상 올린다 (맨 끝에 두어야 적용됨) ---
 !**/tests/fixtures/**
+
+# --- FnGuide 원자료 엑셀 (원자료는 올리지 않음, 정제본 alt/data/consensus.csv만 올린다) ---
+*.xlsx
