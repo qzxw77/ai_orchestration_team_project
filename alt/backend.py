@@ -506,7 +506,8 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
 
     Returns:
         dict
-            quarter, as_of (str), timepoint (str|None: "t1", "t2", "t3")
+            quarter, as_of (str), timepoint (str|None: 반영 개월 수 기준 "t1", "t2", "t3")
+            timepoint_by_date (str|None: 예측 실행일 기준 시점), timepoint_note (str|None: 둘이 어긋날 때 안내)
             consensus (dict: preprocess.select_consensus 결과), comparison (dict: forecaster.compare_consensus 결과)
             actual (dict: forecaster.compare_actual 결과)
             facts (dict[str, str] 11개: quarter, estimate, range, consensus, consensus_date, source, gap,
@@ -524,6 +525,7 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
     comparison = forecaster.compare_consensus(forecast, consensus)
     actual = forecaster.compare_actual(forecast, _actual_record(actuals, quarter))
     timepoint = forecaster.timepoint_label(forecast.get("months_available"))
+    by_date = timepoint_by_date(quarter, str(as_of)) if isinstance(quarter, str) else None
     history = (
         table.loc[(table["quarter"] == quarter) & (table["consensus_date"] <= str(as_of))]
         .sort_values("consensus_date", kind="stable")
@@ -547,6 +549,8 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
         "quarter": quarter,
         "as_of": as_of,
         "timepoint": timepoint,
+        "timepoint_by_date": by_date,
+        "timepoint_note": _timepoint_note(timepoint, by_date, forecast.get("months_available")),
         "consensus": consensus,
         "comparison": comparison,
         "actual": actual,
@@ -759,6 +763,40 @@ def consensus_timeline_table(
             rows.append({"kind": "알트 추정", "name": "알트 추정", "date": when, "revenue_trillion": float(estimate)})
     table = pd.DataFrame(rows, columns=["kind", "name", "date", "revenue_trillion"])
     return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
+
+
+TIMEPOINT_ORDER = {"t1": 1, "t2": 2, "t3": 3}
+
+
+def timepoint_by_date(quarter: str, as_of: str) -> str | None:
+    """예측 실행일이 검증 기준의 어느 평가 시점을 지났는지 날짜로 정한다.
+
+    t1 = 분기 둘째 달 16일, t2 = 셋째 달 16일, t3 = 분기 다음 달 16일 (수출 통계가 15일 무렵 나오는 것에 맞춤).
+
+    Returns:
+        "t1", "t2", "t3" 또는 None (t1 전이거나 형식이 틀린 입력).
+    """
+    try:
+        _validate_quarter(quarter)
+        day = date.fromisoformat(str(as_of)).isoformat()
+    except ValueError:
+        return None
+    months = _quarter_months(quarter)
+    if day >= t3_date(quarter):
+        return "t3"
+    if day >= f"{months[2]}-{T3_DAY:02d}":
+        return "t2"
+    if day >= f"{months[1]}-{T3_DAY:02d}":
+        return "t1"
+    return None
+
+
+def _timepoint_note(by_months: str | None, by_date: str | None, months_available: object) -> str | None:
+    """반영 개월 수로 정한 시점이 날짜로 정한 시점보다 이르면 수출 자료 갱신을 안내하는 문장. 맞으면 None."""
+    if by_date is None or TIMEPOINT_ORDER.get(by_months or "", 0) >= TIMEPOINT_ORDER[by_date]:
+        return None
+    months = months_available if isinstance(months_available, int) and not isinstance(months_available, bool) else 0
+    return f"예측 실행일 기준으로는 {by_date} 시점인데 수출이 {months}개월만 반영됨 → 수출 CSV 갱신 확인"
 
 
 def trillion_text(value: object) -> str:
