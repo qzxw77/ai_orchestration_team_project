@@ -12,7 +12,8 @@
     refresh_data, check_api, run_forecast, read_exports, read_uploaded_csv, import_exports,
     exports_chart_table, list_target_quarters, default_target_quarter
     quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
-    run_consensus, quarter_track_table, track_summary, consensus_timeline_table, consensus_display_table (컨센서스 비교)
+    run_consensus, quarter_track_table, track_summary, consensus_window, consensus_window_history,
+    consensus_timeline_table, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
 계산과 CSV는 원, 달러 단위 숫자 그대로 두고, 단위 변환과 자릿수 표시는 표시용 표와 출력에서만 한다.
 """
 
@@ -512,7 +513,8 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
             actual (dict: forecaster.compare_actual 결과)
             facts (dict[str, str] 11개: quarter, estimate, range, consensus, consensus_date, source, gap,
                    band_width, verdict, timepoint, actual_error. 값이 없으면 "-")
-            history (DataFrame: 대상 분기의 consensus_date <= as_of 기록, 기준일 오름차순)
+            history (DataFrame: 대상 분기의 consensus_date <= as_of 기록 전체, 기준일 오름차순.
+                     화면 표시 기간은 consensus_window가 정하고, 리포트의 발간일 컨센서스는 이 전체 기록을 쓴다)
 
     Raises:
         FileNotFoundError: data/consensus.csv가 없을 때.
@@ -731,37 +733,122 @@ def track_chart_long(track: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["quarter", "series", "stage", "trillion", "lower", "upper"])
 
 
+WINDOW_BASIS_PREVIOUS = "직전 분기 실적 발표일"
+WINDOW_BASIS_QUARTER_START = "분기 첫날"
+
+
+def consensus_window(consensus_view: dict | None, forecast_result: dict | None) -> dict:
+    """대상 분기가 FnGuide FQ1(다음 발표 분기)이었던 기간을 정한다 (컨센서스 추이 그래프와 기록 표의 표시 기간).
+
+    시작 = 직전 분기 실적 발표일 (convert_fnguide.py의 매핑에서 발표 당일 FQ1이 이 분기로 넘어온다).
+           actuals에 직전 분기가 없으면 분기 첫날부터 보여 주고 notes에 알린다.
+    끝 = 예측 실행일과 이 분기 실적 발표 전날 중 이른 날 (발표 뒤 FQ1은 다음 분기 값이다).
+    컨센서스 선은 기간 안 자료 마지막 날(last_data_date)에서 끝나고 그 뒤로 잇지 않는다.
+    판정과 지표는 이 기간과 상관없이 예측 실행일 이전 최신 값으로 정한다 (run_consensus).
+
+    Args:
+        consensus_view: run_consensus 결과 (quarter, as_of, history를 쓴다).
+        forecast_result: run_forecast 결과 (actuals의 announced_date를 쓴다). None이면 발표일을 모르는 것으로 본다.
+
+    Returns:
+        dict: quarter (str|None), start, end (str "YYYY-MM-DD" 또는 None), start_basis ("직전 분기 실적 발표일",
+        "분기 첫날" 또는 None), announced_date (str|None: 이 분기 실적 발표일), posthoc (bool: 실적 발표 뒤에 보는 분기),
+        last_data_date (str|None: 기간 안 마지막 컨센서스 기준일), points (int: 기간 안 컨센서스 행 수),
+        notes (list[str]: 화면 안내). 분기나 예측 실행일 형식이 틀리면 start, end가 None.
+    """
+    window = {
+        "quarter": None, "start": None, "end": None, "start_basis": None, "announced_date": None,
+        "posthoc": False, "last_data_date": None, "points": 0, "notes": [],
+    }
+    if not isinstance(consensus_view, dict) or not isinstance(consensus_view.get("quarter"), str):
+        return window
+    quarter, as_of = consensus_view["quarter"], str(consensus_view.get("as_of"))
+    window["quarter"] = quarter
+    try:
+        _validate_quarter(quarter)
+        date.fromisoformat(as_of)
+    except ValueError:
+        return window
+    actuals = forecast_result.get("actuals") if isinstance(forecast_result, dict) else None
+    previous = _previous_quarter(quarter)
+    previous_announced = _announced_date(actuals, previous)
+    announced = _announced_date(actuals, quarter)
+    notes: list[str] = []
+    if previous_announced is None:
+        start, basis = f"{_quarter_months(quarter)[0]}-01", WINDOW_BASIS_QUARTER_START
+        notes.append(f"직전 분기({previous}) 실적 발표일이 actuals.csv에 없음 → 분기 첫날부터 표시")
+    else:
+        start, basis = previous_announced, WINDOW_BASIS_PREVIOUS
+    end = as_of if announced is None else min(as_of, _shift_date(announced, -1))
+    history = consensus_view.get("history")
+    rows = _rows_between(history, "consensus_date", start, end)
+    last = str(rows["consensus_date"].iloc[-1]) if len(rows) else None
+    posthoc = announced is not None and announced <= as_of
+    if start > end:
+        notes.append(f"예측 실행일({as_of})이 직전 분기 실적 발표 전 → 이 분기가 아직 FQ1이 아님")
+    elif last is None:
+        notes.append(f"{start}~{end} 컨센서스 자료 없음 (convert_fnguide.py로 다시 변환)")
+    elif last < end:
+        notes.append(f"컨센서스 자료 마지막 날 {last} → 그 뒤로 선을 잇지 않음 (최신 엑셀로 다시 변환하면 늘어남)")
+    if posthoc:
+        notes.append(f"실적 발표({announced}) 전날까지 표시, 알트 값은 지금 자료로 다시 계산한 {POSTHOC_NOTE} 값")
+    window.update(
+        start=start, end=end, start_basis=basis, announced_date=announced, posthoc=posthoc,
+        last_data_date=last, points=int(len(rows)), notes=notes,
+    )
+    return window
+
+
+def consensus_window_history(consensus_view: dict | None, forecast_result: dict | None) -> pd.DataFrame:
+    """run_consensus의 history 중 consensus_window 기간 안 행만 남긴 새 표 (화면 기록 표와 추이 그래프용).
+
+    history 자체는 바꾸지 않는다: 리포트의 발간일 컨센서스는 이 기간 밖 값(그 분기가 FQ2~FQ4일 때)도 쓴다.
+
+    Returns:
+        history와 같은 열의 새 DataFrame (기준일 오름차순, 행 번호 0부터). 기간을 정할 수 없으면 0행.
+    """
+    history = consensus_view.get("history") if isinstance(consensus_view, dict) else None
+    window = consensus_window(consensus_view, forecast_result)
+    if history is None:
+        return pd.DataFrame(columns=list(data_loader.CONSENSUS_COLUMNS))
+    if window["start"] is None:
+        return history.iloc[0:0].copy()
+    return _rows_between(history, "consensus_date", window["start"], window["end"])
+
+
 def consensus_timeline_table(
     consensus_view: dict | None, reports_view: dict | None, forecast_result: dict | None
 ) -> pd.DataFrame:
-    """대상 분기의 일별 컨센서스 추이(FQ4 -> FQ1), 증권사 리포트 추정, 알트 추정을 날짜 축 한 표로 모은다 (화면 차트용).
+    """대상 분기가 FQ1이었던 기간(consensus_window)의 일별 컨센서스, 증권사 리포트 추정, 알트 추정을 날짜 축 한 표로 모은다.
 
-    시그니처는 리포트 브랜치(feat/export-company-consensus-reports)와 같다. 리포트 기능이 없으면 reports_view=None.
+    - 컨센서스: 기간 안 행만. 자료 마지막 날 뒤로 값을 잇지 않는다 (마지막 값을 예측 실행일까지 늘이지 않음).
+    - 증권사: reports_view["table"](증권사별 최신 1건) 중 발간일이 기간 안인 행. 기간 밖 리포트는 리포트 표에만 있다.
+    - 알트 추정: 기간 시작일과 끝날 두 점(가로선). 실적이 발표된 분기는 이름에 '사후 재계산'을 붙인다.
+    시그니처는 리포트 브랜치와 같다 (리포트가 없으면 reports_view=None).
 
     Returns:
         열이 kind("컨센서스", "증권사", "알트 추정"), name, date(str "YYYY-MM-DD"), revenue_trillion(float)인 새 DataFrame.
-        알트 추정은 컨센서스 첫 날짜와 예측 실행일 두 점(가로선)으로 넣는다. 날짜 오름차순. 컨센서스가 없으면 0행.
+        날짜 오름차순. 기간 안에 컨센서스와 리포트가 모두 없으면 0행.
     """
+    columns = ["kind", "name", "date", "revenue_trillion"]
+    window = consensus_window(consensus_view, forecast_result)
+    if window["start"] is None or window["start"] > window["end"]:
+        return pd.DataFrame(columns=columns)
     rows: list[dict] = []
-    if consensus_view is not None:
-        history = consensus_view["history"].to_dict("records")
-        for record in history:
-            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
-                         "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
-        as_of = str(consensus_view.get("as_of"))
-        if history and as_of > str(history[-1]["consensus_date"]):  # 마지막 값이 예측 실행일까지 유지됨을 선으로 보여 준다
-            rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": as_of,
-                         "revenue_trillion": float(history[-1]["consensus_revenue_krw"]) / KRW_PER_TRILLION})
+    for record in consensus_window_history(consensus_view, forecast_result).to_dict("records"):
+        rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
+                     "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
     if reports_view is not None:
-        for record in reports_view["table"].to_dict("records"):
+        reports = _rows_between(reports_view["table"], "published_date", window["start"], window["end"])
+        for record in reports.to_dict("records"):
             rows.append({"kind": "증권사", "name": str(record["broker"]), "date": str(record["published_date"]),
                          "revenue_trillion": float(record["report_revenue_krw"]) / KRW_PER_TRILLION})
     if rows and isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
         estimate = forecast_result["forecast"]["estimate_krw"] / KRW_PER_TRILLION
-        first = min(row["date"] for row in rows)
-        for when in (first, str(forecast_result.get("as_of", first))):
-            rows.append({"kind": "알트 추정", "name": "알트 추정", "date": when, "revenue_trillion": float(estimate)})
-    table = pd.DataFrame(rows, columns=["kind", "name", "date", "revenue_trillion"])
+        name = f"알트 추정 ({POSTHOC_NOTE})" if window["posthoc"] else "알트 추정"
+        for when in (window["start"], window["end"]):
+            rows.append({"kind": "알트 추정", "name": name, "date": when, "revenue_trillion": float(estimate)})
+    table = pd.DataFrame(rows, columns=columns)
     return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
 
 
@@ -866,6 +953,28 @@ def _quarter_consensus_krw(consensus: pd.DataFrame | None, quarter: str, cutoff:
 def _shift_date(text: str, days: int) -> str:
     """"YYYY-MM-DD"에서 days일 이동한 날짜 문자열."""
     return date.fromordinal(date.fromisoformat(text).toordinal() + days).isoformat()
+
+
+def _announced_date(actuals: pd.DataFrame | None, quarter: object) -> str | None:
+    """actuals 표에서 분기의 실적 발표일("YYYY-MM-DD")을 꺼낸다. 없으면 None."""
+    if actuals is None or not isinstance(quarter, str) or "announced_date" not in actuals.columns:
+        return None
+    rows = actuals.loc[actuals["quarter"] == quarter, "announced_date"]
+    if len(rows) == 0:
+        return None
+    text = str(rows.iloc[0]).strip()
+    return text if data_loader.DATE_PATTERN.fullmatch(text) else None
+
+
+def _rows_between(table: pd.DataFrame | None, column: str, start: str, end: str) -> pd.DataFrame:
+    """table에서 column(날짜 문자열)이 start~end(양 끝 포함)인 행만 남긴 새 표 (column 오름차순, 행 번호 0부터)."""
+    if table is None:
+        return pd.DataFrame(columns=[column])
+    if len(table) == 0:
+        return table.iloc[0:0].copy()
+    dates = table[column].astype(str)
+    picked = table.loc[(dates >= start) & (dates <= end)]
+    return picked.sort_values(column, kind="stable").reset_index(drop=True)
 
 
 def _range_text(lower: object, upper: object) -> str:
