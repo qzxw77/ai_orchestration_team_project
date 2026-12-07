@@ -1,7 +1,8 @@
 """컨센서스 비교 테스트.
 
 CS01~CS24는 feat/export-company-consensus-reports 브랜치에서 가져왔다 (금액은 가상 값).
-CF는 FnGuide 엑셀 변환, CA는 실적 비교, CS30~는 사후 검증, X01은 저장소 데이터 회귀.
+CF는 FnGuide 엑셀 변환, CA는 실적 비교, CS30~CS39는 사후 검증, CS40은 저장소 데이터 회귀
+(브랜치에서는 X01이었으나 리포트 종합의 수출 환산 테스트 X01과 겹쳐 CS40으로 옮김).
 저장소 data/는 고치지 않고 tmp_path를 data_dir로 쓴다.
 """
 
@@ -485,7 +486,7 @@ def test_cs35_past_quarter_compares_actual(sample_result):
     assert view["consensus"]["consensus_date"] < "2026-10-28"  # 발표일에 FQ1이 다음 분기로 넘어간다
 
 
-# --- 저장소 데이터 회귀 (X01) ---------------------------------------------------------
+# --- 저장소 데이터 회귀 (CS40, 브랜치의 X01) -----------------------------------------------
 # 팀 검증 기준 문서의 컨센서스 t3 값(조 원, 소수 둘째 자리)과 평균 오차 5.3%
 DOC_T3_CONSENSUS = {
     "2023Q1": 4.89, "2023Q2": 6.19, "2023Q3": 8.05, "2023Q4": 10.39, "2024Q1": 12.09, "2024Q2": 16.17,
@@ -494,7 +495,7 @@ DOC_T3_CONSENSUS = {
 }
 
 
-def test_x01_repo_consensus_matches_validation_doc():
+def test_cs40_repo_consensus_matches_validation_doc():
     data_dir = ALT_DIR / "data"
     table = data_loader.load_consensus(str(data_dir / "consensus.csv"))
     actuals = data_loader.load_actuals(str(data_dir / "actuals.csv")).set_index("quarter")["revenue_krw"]
