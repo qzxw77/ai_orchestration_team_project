@@ -239,7 +239,7 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
 
 
 # =============================================================================
-# E. 컨센서스 비교 (백엔드 기능 1)
+# E. 컨센서스 비교 (기능 1: FnGuide 분기 컨센서스)
 # =============================================================================
 _VERDICT_NOTES = {
     "상회 전망": "컨센서스 < 알트 예상 범위 하한 → 실제 매출이 컨센서스를 웃돌 가능성",
@@ -260,6 +260,8 @@ def render_consensus(result: dict | None) -> None:
         result: render_forecast()의 반환값. None이면 안내만 보여 준다.
         session_state와 위젯은 쓰지 않는다 (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
         FileNotFoundError, ValueError만 잡고 그 밖의 예외는 잡지 않는다. 실패해도 다른 구역은 계속 그려진다.
+        판정과 지표는 예측 실행일 이전 최신 컨센서스로 정하고, 추이 그래프와 기록 표는
+        backend.consensus_window 기간(이 분기가 FQ1이었던 기간)만 보여 준다.
         반환값은 None이다.
     """
     st.subheader("컨센서스 비교")
@@ -291,6 +293,8 @@ def render_consensus(result: dict | None) -> None:
     lines = [f"- 판정 근거: {_VERDICT_NOTES.get(facts['verdict'], facts['verdict'])}"]
     if view["timepoint"] in _TIMEPOINT_NOTES:
         lines.append(f"- 시점: {_TIMEPOINT_NOTES[view['timepoint']]}")
+    if view["timepoint_note"]:
+        lines.append(f"- 주의: {view['timepoint_note']}")
     if comparison["wide_band"]:
         lines.append(f"- 주의: 예상 범위 폭 {facts['band_width']} (검증 기준 30%p 초과) → 판정 확신 낮음")
     actual = view["actual"]
@@ -302,10 +306,10 @@ def render_consensus(result: dict | None) -> None:
     lines.append(f"- 출처: {facts['source']} · 기준일 {facts['consensus_date']} · 판정 대상은 주가가 아닌 매출")
     st.markdown("\n".join(lines))
     _show_consensus_band(view, result)
-    _show_consensus_timeline(view, result)
+    window = _show_consensus_timeline(view, result)
     _show_quarter_track(result)
-    with st.expander("컨센서스 기록 (예측 실행일 이전)"):
-        st.dataframe(backend.consensus_display_table(view["history"]), hide_index=True)
+    with st.expander(f"컨센서스 기록 ({window['start']}\\~{window['end']}, 이 분기가 FQ1인 기간)"):
+        st.dataframe(backend.consensus_display_table(backend.consensus_window_history(view, result)), hide_index=True)
 
 
 def _load_consensus_view(result: dict) -> dict | None:
@@ -344,29 +348,55 @@ def _show_consensus_band(view: dict, result: dict) -> None:
     st.altair_chart((bar + dots).properties(height=90), width="stretch")
 
 
-def _show_consensus_timeline(view: dict, result: dict) -> None:
-    """대상 분기 컨센서스의 일별 추이(FQ4 -> FQ1)와 알트 추정 가로선을 그린다."""
-    timeline = backend.consensus_timeline_table(view, None, result)
+_TIMELINE_KINDS = ["컨센서스", "알트 추정", "증권사"]
+_TIMELINE_COLORS = ["#E45756", "#4C78A8", "#7F7F7F"]  # 그래프에 있는 종류만 범례에 넣는다
+
+
+def _show_consensus_timeline(view: dict, result: dict) -> dict:
+    """이 분기가 FQ1이었던 기간의 일별 컨센서스, 알트 추정 가로선, 증권사 리포트 추정 점을 한 그래프로 그린다.
+
+    증권사 점은 기능 2(리포트 종합)가 reports_view를 넘기면 함께 그려진다. 지금은 None을 넘긴다.
+
+    Returns:
+        backend.consensus_window 결과 (기록 표 제목에 기간을 쓰려고 돌려준다).
+    """
+    window = backend.consensus_window(view, result)
+    reports_view = None  # 기능 2(리포트 종합)를 합칠 때 backend.run_reports 결과로 바꾼다
+    timeline = backend.consensus_timeline_table(view, reports_view, result)
+    notes = [f"- {note}" for note in window["notes"]]
     if len(timeline) == 0:
-        return
-    st.markdown(f"**{view['quarter']} 매출 컨센서스 추이와 알트 추정**")
-    chart = (
-        alt.Chart(timeline)
-        .mark_line(interpolate="step-after")
-        .encode(
-            x=alt.X("date:T", title="기준일"),
-            y=alt.Y("revenue_trillion:Q", title="매출 (조 원)", scale=alt.Scale(zero=False)),
-            color=alt.Color("kind:N", title=None, scale=alt.Scale(domain=["컨센서스", "알트 추정"],
-                                                                  range=["#E45756", "#4C78A8"])),
-            strokeDash=alt.StrokeDash("kind:N", legend=None, scale=alt.Scale(domain=["컨센서스", "알트 추정"],
-                                                                             range=[[1, 0], [6, 4]])),
-            tooltip=[alt.Tooltip("date:T", title="기준일"), alt.Tooltip("kind:N", title="구분"),
-                     alt.Tooltip("revenue_trillion:Q", title="조 원", format=",.2f")],
-        )
-        .properties(height=260)
+        if notes:
+            st.caption("\n".join(notes))
+        return window
+    st.markdown(f"**{view['quarter']} 매출 컨센서스 추이 ({window['start']}\\~{window['end']}, 이 분기가 FQ1인 기간)**")
+    shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if (timeline["kind"] == kind).any()]
+    color = alt.Color("kind:N", title=None, scale=alt.Scale(domain=[kind for kind, _ in shown], range=[hue for _, hue in shown]))
+    base = alt.Chart(timeline).encode(
+        x=alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d")),
+        y=alt.Y("revenue_trillion:Q", title="분기 매출 (조 원)", scale=alt.Scale(zero=False)),
+        color=color,
+        tooltip=[alt.Tooltip("name:N", title="이름"), alt.Tooltip("date:T", title="날짜", format="%Y-%m-%d"),
+                 alt.Tooltip("revenue_trillion:Q", title="조 원", format=",.2f")],
     )
-    st.altair_chart(chart, width="stretch")
-    st.caption("- 컨센서스: FnGuide 일별 FQ1~FQ4 값 중 이 분기를 가리키는 값을 이어 그림 (멀리 있을수록 FQ4)")
+    layers = [
+        base.transform_filter(alt.datum.kind == "컨센서스").mark_line(interpolate="step-after"),
+        base.transform_filter(alt.datum.kind == "알트 추정").mark_line(strokeDash=[6, 4]),
+        base.transform_filter(alt.datum.kind == "증권사").mark_circle(size=120, opacity=0.9),
+        base.transform_filter(alt.datum.kind == "증권사").mark_text(dx=8, align="left", fontSize=11).encode(
+            text="name:N", color=alt.value("#555555")
+        ),
+    ]
+    st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
+    basis = f"{window['start_basis']} {window['start']}부터"
+    lines = [f"- 컨센서스: FnGuide 일별 FQ1 값 ({basis}, 자료 마지막 날 {window['last_data_date'] or '-'})"]
+    alt_name = f"{backend.POSTHOC_NOTE} 값" if window["posthoc"] else f"{result['as_of']} 예측 값"
+    lines.append(f"- 알트 추정: {alt_name}을 기간 전체에 가로선으로 표시")
+    if reports_view is not None and reports_view["summary"]["status"] == "ok":
+        shown = int((timeline["kind"] == "증권사").sum())
+        hidden = reports_view["summary"]["count"] - shown
+        lines.append(f"- 증권사 점: ③ 리포트 종합의 증권사별 최신 추정 {shown}건" + (f" (기간 밖 {hidden}건은 ③ 표에만)" if hidden else ""))
+    st.caption("\n".join(lines + notes))
+    return window
 
 
 def _show_quarter_track(result: dict) -> None:
