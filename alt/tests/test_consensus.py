@@ -3,6 +3,8 @@
 CS01~CS24는 feat/export-company-consensus-reports 브랜치에서 가져왔다 (금액은 가상 값).
 CF는 FnGuide 엑셀 변환, CA는 실적 비교, CS30~CS39는 사후 검증, CS40은 저장소 데이터 회귀
 (브랜치에서는 X01이었으나 리포트 종합의 수출 환산 테스트 X01과 겹쳐 CS40으로 옮김).
+CW01~CW09는 머지 전 수정: 그래프 기간(이 분기가 FQ1인 기간), 자료 마지막 날 뒤 연장 없음, 기록 표 기간,
+consensus.csv 한 번 읽기, 날짜 기준 시점 교차 확인.
 저장소 data/는 고치지 않고 tmp_path를 data_dir로 쓴다.
 """
 
@@ -556,3 +558,137 @@ def test_cs39_refresh_uses_start_month(tmp_path, monkeypatch):
     assert calls == {"fx": "2021-01-01", "exports": "2021-01"}
     backend.refresh_data(tmp_path, today=date(2026, 12, 4), full=True)
     assert calls == {"fx": backend.COLLECT_START_DATE, "exports": backend.COLLECT_START_YM}
+
+
+# --- 머지 전 수정: 그래프 기간, 연장 없음, 기록 표, 한 번 읽기, 시점 교차 확인 (CW01~CW09) ----------------
+def _view_and_result(sample_result, quarter="2026Q4"):
+    from datetime import date
+
+    result, data_dir = sample_result
+    if quarter != result["target_quarter"]:
+        result = backend.run_forecast(quarter, data_dir, today=date(2026, 12, 4))
+    view = backend.run_consensus(result["forecast"], result["as_of"], data_dir, actuals=result["actuals"])
+    return view, result, data_dir
+
+
+def test_cw01_window_current_quarter(sample_result):
+    """진행 중인 분기: 직전 분기 실적 발표일(2026-10-28)부터 예측 실행일까지, 자료는 11-18까지 16개 점."""
+    view, result, _ = _view_and_result(sample_result)
+    window = backend.consensus_window(view, result)
+    assert (window["start"], window["end"]) == ("2026-10-28", "2026-12-04")
+    assert window["start_basis"] == backend.WINDOW_BASIS_PREVIOUS and window["posthoc"] is False
+    assert (window["last_data_date"], window["points"]) == ("2026-11-18", 16)
+    assert any("자료 마지막 날 2026-11-18" in note for note in window["notes"])
+    assert len(view["history"]) > window["points"]  # run_consensus의 history는 자르지 않는다 (FQ4~FQ1 전체)
+
+
+def test_cw02_window_announced_quarter(sample_result):
+    """실적이 발표된 분기: 발표 전날까지, 알트 가로선 이름에 '사후 재계산'."""
+    view, result, _ = _view_and_result(sample_result, "2026Q3")
+    window = backend.consensus_window(view, result)
+    assert (window["start"], window["end"]) == ("2026-07-29", "2026-10-27")
+    assert window["announced_date"] == "2026-10-28" and window["posthoc"] is True
+    assert (window["last_data_date"], window["points"]) == ("2026-10-27", 60)
+    timeline = backend.consensus_timeline_table(view, None, result)
+    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    assert alt_rows["date"].tolist() == ["2026-07-29", "2026-10-27"]
+    assert set(alt_rows["name"]) == {f"알트 추정 ({backend.POSTHOC_NOTE})"}
+
+
+def test_cw03_window_without_previous_announcement(sample_result):
+    """직전 분기 발표일이 actuals에 없으면 분기 첫날부터 보여 주고 안내한다."""
+    view, result, _ = _view_and_result(sample_result)
+    trimmed = {**result, "actuals": result["actuals"].loc[result["actuals"]["quarter"] != "2026Q3"]}
+    window = backend.consensus_window(view, trimmed)
+    assert window["start"] == "2026-10-01" and window["start_basis"] == backend.WINDOW_BASIS_QUARTER_START
+    assert any("2026Q3" in note and "actuals.csv" in note for note in window["notes"])
+    none = backend.consensus_window(view, None)  # 예측 결과가 없어도 분기 첫날로 동작
+    assert none["start"] == "2026-10-01" and none["end"] == "2026-12-04"
+
+
+def test_cw04_no_extension_after_last_data(sample_result):
+    """컨센서스 선은 자료 마지막 날에서 끝난다 (예측 실행일까지 평평한 선을 잇지 않음)."""
+    view, result, _ = _view_and_result(sample_result)
+    timeline = backend.consensus_timeline_table(view, None, result)
+    consensus = timeline.loc[timeline["kind"] == "컨센서스"]
+    assert consensus["date"].max() == "2026-11-18" < result["as_of"]
+    assert consensus["date"].min() == "2026-10-28" and len(consensus) == 16
+    assert consensus["revenue_trillion"].between(116.3, 127.7).all()  # 기간 전체(FQ4~)는 48조부터라 축이 넓었다
+    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    assert alt_rows["date"].tolist() == ["2026-10-28", "2026-12-04"]
+
+
+def test_cw05_reports_outside_window_stay_out_of_chart(sample_result):
+    """기간 밖에 발간된 리포트는 그래프에 넣지 않는다 (리포트 표에는 남음)."""
+    view, result, _ = _view_and_result(sample_result)
+    reports_view = {"table": pd.DataFrame({
+        "broker": ["A증권", "B증권"], "published_date": ["2026-10-20", "2026-11-10"],
+        "report_revenue_krw": [118e12, 125e12],
+    })}
+    timeline = backend.consensus_timeline_table(view, reports_view, result)
+    assert timeline.loc[timeline["kind"] == "증권사", "name"].tolist() == ["B증권"]
+    assert timeline["date"].is_monotonic_increasing
+
+
+def test_cw06_record_table_uses_window(sample_result):
+    """기록 표는 그래프와 같은 기간. 원래 history는 그대로 둔다."""
+    view, result, _ = _view_and_result(sample_result)
+    before = view["history"].copy()
+    rows = backend.consensus_window_history(view, result)
+    assert len(rows) == 16 and rows["consensus_date"].iloc[0] == "2026-10-28"
+    pd.testing.assert_frame_equal(view["history"], before)
+    shown = backend.consensus_display_table(rows)
+    assert len(shown) == 16 and list(shown.columns) == ["기준일", "컨센서스(조 원)", "출처"]
+    assert len(backend.consensus_window_history(None, result)) == 0
+
+
+def test_cw07_consensus_file_read_once_per_content(tmp_path, monkeypatch):
+    """consensus.csv는 내용이 같으면 한 번만 검증해 읽고, 내용이 바뀌면 다시 읽는다. 돌려준 표는 서로 독립."""
+    _write(tmp_path / "consensus.csv", HEADER + ROW_1120)
+    calls = []
+    original = data_loader.load_consensus
+
+    def counting(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(data_loader, "load_consensus", counting)
+    first = backend.run_consensus(FC, "2026-12-03", tmp_path)
+    first["history"].loc[0, "consensus_revenue_krw"] = 1.0  # 돌려받은 표를 고쳐도
+    second = backend.run_consensus(FC, "2026-12-03", tmp_path)
+    assert len(calls) == 1 and second["history"]["consensus_revenue_krw"].iloc[0] == 113e12
+    _write(tmp_path / "consensus.csv", HEADER + ROW_1120 + ROW_1128)
+    third = backend.run_consensus(FC, "2026-12-03", tmp_path)
+    assert len(calls) == 2 and third["consensus"]["consensus_revenue_krw"] == 115e12
+    with pytest.raises(FileNotFoundError):
+        backend.run_consensus(FC, "2026-12-03", tmp_path / "none")
+
+
+@pytest.mark.parametrize(
+    "as_of, expected",
+    [("2026-11-15", None), ("2026-11-16", "t1"), ("2026-12-15", "t1"), ("2026-12-16", "t2"),
+     ("2027-01-15", "t2"), ("2027-01-16", "t3"), ("2026-13-01", None)],
+)
+def test_cw08_timepoint_by_date(as_of, expected):
+    assert backend.timepoint_by_date("2026Q4", as_of) == expected
+
+
+def test_cw08b_timepoint_note(tmp_path):
+    assert "수출 CSV 갱신 확인" in backend._timepoint_note("t1", "t2", 1)
+    assert backend._timepoint_note("t2", "t1", 2) is None  # 자료가 날짜보다 앞서면 안내하지 않는다
+    assert backend._timepoint_note("t1", "t1", 1) is None
+    assert backend._timepoint_note(None, None, 0) is None
+    assert "0개월" in backend._timepoint_note(None, "t1", 0)
+    _write(tmp_path / "consensus.csv", HEADER + ROW_1120)
+    view = backend.run_consensus({**FC, "months_available": 1}, "2026-12-20", tmp_path)
+    assert (view["timepoint"], view["timepoint_by_date"]) == ("t1", "t2")
+    assert view["timepoint_note"] == "예측 실행일 기준으로는 t2 시점인데 수출이 1개월만 반영됨 → 수출 CSV 갱신 확인"
+
+
+def test_cw09_as_of_before_previous_announcement(sample_result):
+    """예측 실행일이 직전 분기 발표 전이면 아직 FQ1이 아니므로 그래프를 그리지 않고 안내한다."""
+    view, result, _ = _view_and_result(sample_result)
+    early = {**view, "as_of": "2026-10-20"}
+    window = backend.consensus_window(early, result)
+    assert window["start"] > window["end"] and any("아직 FQ1이 아님" in note for note in window["notes"])
+    assert len(backend.consensus_timeline_table(early, None, result)) == 0
