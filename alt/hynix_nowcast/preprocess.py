@@ -3,13 +3,15 @@
     clean_exports       수출 원자료(관세청 응답, 업로드 CSV) -> exports 표
     upsert_records      저장 표와 새 표를 키 기준으로 합치기 (새 값 우선)
     aggregate_quarterly exports + fx -> 분기 집계(quarterly)
+    map_consensus_quarters FnGuide 일별 FQ1~FQ4 원자료 + actuals -> consensus 표 (분기 매핑)
+    select_consensus    consensus 표 -> 대상 분기의 as_of 이전 최신 컨센서스 1건
 
 파일 입출력과 API 호출은 하지 않는다.
 """
 
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -332,3 +334,170 @@ def _empty_quarterly_table() -> pd.DataFrame:
             "fx_avg": pd.Series(dtype="float64"),
         }
     )
+
+
+# =============================================================================
+# map_consensus_quarters, select_consensus (컨센서스 비교)
+# =============================================================================
+SELECT_QUARTER_PATTERN = re.compile(r"[0-9]{4}Q[1-4]")
+SELECT_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+CONSENSUS_STATUS_OK = "ok"
+CONSENSUS_STATUS_NONE = "no_consensus"
+CONSENSUS_TABLE_COLUMNS = (
+    "quarter", "consensus_date", "consensus_revenue_krw", "source", "source_url", "recorded_by", "checked_by",
+)
+KRW_PER_100M = 1e8                 # FnGuide 매출액 단위 억원 -> 원
+FNGUIDE_SOURCE = "FnGuide 분기 컨센서스 FQ{horizon}"
+FNGUIDE_SOURCE_URL = "https://comp.fnguide.com/"
+# FQ1 분기가 끝나고 이만큼 지났는데 actuals에 그 분기가 없으면 실적 발표를 놓친 것으로 본다.
+# SK하이닉스 실적 발표는 분기 종료 후 23~33일 (2021~2026 actuals). 넉넉히 두 달
+ANNOUNCE_LAG_LIMIT_DAYS = 60
+
+
+def map_consensus_quarters(
+    raw_df: pd.DataFrame,
+    actuals_df: pd.DataFrame,
+    start: str | None = None,
+    end: str | None = None,
+    recorded_by: str = "convert_fnguide.py",
+    checked_by: str = "확인필요",
+) -> pd.DataFrame:
+    """FnGuide 일별 FQ1~FQ4 컨센서스를 실제 분기에 매핑해 consensus 표로 만든다.
+
+    매핑: 날짜 d의 FQk = (actuals에서 announced_date <= d인 마지막 분기) + k.
+    FnGuide FQ1은 실적 발표일에 다음 분기로 넘어가므로 발표 당일부터 다음 분기를 가리킨다.
+
+    Args:
+        raw_df: data_loader.load_fnguide_excel 결과 (date, fq1~fq4 억원).
+        actuals_df: data_loader.load_actuals 결과 (quarter, announced_date 사용).
+        start, end: 남길 날짜 범위 "YYYY-MM-DD" (양끝 포함). None이면 제한 없음.
+        recorded_by, checked_by: 기록자, 확인자 열 값.
+
+    Returns:
+        CONSENSUS_TABLE_COLUMNS 열의 새 DataFrame. consensus_revenue_krw는 원 단위(억원 x 1e8, 정수로 반올림한 float).
+        값이 없는 칸은 넣지 않는다. (quarter, consensus_date) 오름차순.
+
+    Raises:
+        ValueError: "actuals.csv 갱신 필요: ..." (날짜 d보다 앞선 발표 분기가 없거나,
+            FQ1 분기가 끝난 지 ANNOUNCE_LAG_LIMIT_DAYS일이 지났는데 그 분기 실적이 actuals에 없을 때).
+    """
+    raw = raw_df.loc[:, ["date", "fq1", "fq2", "fq3", "fq4"]]
+    if start is not None:
+        raw = raw.loc[raw["date"] >= start]
+    if end is not None:
+        raw = raw.loc[raw["date"] <= end]
+    announced = actuals_df.loc[:, ["quarter", "announced_date"]].sort_values("announced_date", kind="stable")
+    announce_dates = announced["announced_date"].astype(str).tolist()
+    announce_quarters = announced["quarter"].astype(str).tolist()
+
+    records: list[dict] = []
+    for row in raw.itertuples(index=False):
+        values = (row.fq1, row.fq2, row.fq3, row.fq4)
+        if all(pd.isna(value) for value in values):
+            continue
+        position = _last_index_at_or_before(announce_dates, row.date)
+        if position is None:
+            raise ValueError(f"actuals.csv 갱신 필요: {row.date} 이전에 발표된 분기가 없습니다 (start를 늦추거나 실적을 추가)")
+        base = announce_quarters[position]
+        next_quarter = _shift_quarter(base, 1)
+        if _days_between(_quarter_end(next_quarter), row.date) > ANNOUNCE_LAG_LIMIT_DAYS:
+            raise ValueError(
+                f"actuals.csv 갱신 필요: {next_quarter} 실적(발표일)이 없습니다 "
+                f"({row.date} 컨센서스가 어느 분기인지 정할 수 없음)"
+            )
+        for horizon, value in enumerate(values, start=1):
+            if pd.isna(value):
+                continue
+            records.append({
+                "quarter": _shift_quarter(base, horizon),
+                "consensus_date": row.date,
+                "consensus_revenue_krw": float(round(float(value) * KRW_PER_100M)),
+                "source": FNGUIDE_SOURCE.format(horizon=horizon),
+                "source_url": FNGUIDE_SOURCE_URL,
+                "recorded_by": recorded_by,
+                "checked_by": checked_by,
+            })
+    table = pd.DataFrame(records, columns=list(CONSENSUS_TABLE_COLUMNS))
+    table = table.astype({c: ("float64" if c == "consensus_revenue_krw" else str) for c in CONSENSUS_TABLE_COLUMNS})
+    return table.sort_values(["quarter", "consensus_date"], kind="stable").reset_index(drop=True)
+
+
+def _last_index_at_or_before(sorted_dates: list[str], target: str) -> int | None:
+    """정렬된 날짜 문자열 목록에서 target 이하인 마지막 위치. 없으면 None."""
+    position = None
+    for index, value in enumerate(sorted_dates):
+        if value <= target:
+            position = index
+        else:
+            break
+    return position
+
+
+def _shift_quarter(quarter: str, steps: int) -> str:
+    """"YYYYQn"을 steps 분기 옮긴다 (음수면 앞으로)."""
+    index = int(quarter[:4]) * 4 + int(quarter[5]) - 1 + steps
+    return f"{index // 4}Q{index % 4 + 1}"
+
+
+def _quarter_end(quarter: str) -> str:
+    """분기 마지막 날 "YYYY-MM-DD"."""
+    year, number = int(quarter[:4]), int(quarter[5])
+    first_of_next = date(year + 1, 1, 1) if number == 4 else date(year, number * 3 + 1, 1)
+    return (first_of_next - timedelta(days=1)).isoformat()
+
+
+def _days_between(earlier: str, later: str) -> int:
+    """두 "YYYY-MM-DD" 사이 일수 (later - earlier)."""
+    return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
+
+
+def _valid_select_inputs(target_quarter: object, as_of: object) -> bool:
+    """대상 분기 'YYYYQn'과 as_of 'YYYY-MM-DD'(달력에 있는 날)인지 확인한다 (ASCII 숫자만)."""
+    if not (isinstance(target_quarter, str) and SELECT_QUARTER_PATTERN.fullmatch(target_quarter)):
+        return False
+    if not (isinstance(as_of, str) and SELECT_DATE_PATTERN.fullmatch(as_of)):
+        return False
+    try:
+        datetime.strptime(as_of, "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
+
+
+def select_consensus(consensus_df: pd.DataFrame, target_quarter: str, as_of: str) -> dict:
+    """대상 분기의 as_of 이전(같은 날 포함) 최신 컨센서스 1건을 골라 consensus dict로 돌려준다.
+
+    Returns:
+        consensus dict 6키: quarter, status("ok", "no_consensus"), consensus_revenue_krw(float|None),
+        consensus_date, source, source_url(str|None, 빈칸이면 None). 형식이 틀린 입력도 예외 없이 no_consensus.
+
+    Raises:
+        KeyError: load_consensus를 거치지 않아 열이 없는 표 (계약 위반은 숨기지 않는다).
+    """
+    result = {
+        "quarter": target_quarter,
+        "status": CONSENSUS_STATUS_NONE,
+        "consensus_revenue_krw": None,
+        "consensus_date": None,
+        "source": None,
+        "source_url": None,
+    }
+    quarters, dates = consensus_df["quarter"], consensus_df["consensus_date"]  # 열이 없으면 KeyError
+    if not _valid_select_inputs(target_quarter, as_of):
+        return result
+    candidates = consensus_df.loc[(quarters == target_quarter) & (dates <= as_of)]  # 미래 값을 읽지 않는다
+    if len(candidates) == 0:
+        return result
+    latest = candidates.sort_values("consensus_date", kind="stable").iloc[-1]
+    revenue = float(latest["consensus_revenue_krw"])
+    url = str(latest["source_url"]).strip()
+    result.update(
+        status=CONSENSUS_STATUS_OK,
+        consensus_revenue_krw=revenue if math.isfinite(revenue) else None,
+        consensus_date=str(latest["consensus_date"]),
+        source=str(latest["source"]),
+        source_url=url or None,
+    )
+    if result["consensus_revenue_krw"] is None:
+        result["status"] = CONSENSUS_STATUS_NONE
+    return result
