@@ -17,6 +17,7 @@
 """
 
 import argparse
+import hashlib
 import logging
 import os
 from datetime import date
@@ -516,7 +517,7 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
         FileNotFoundError: data/consensus.csv가 없을 때.
         ValueError: load_consensus 메시지 그대로.
     """
-    table = data_loader.load_consensus(str(_paths(data_dir)["consensus"]))
+    table = _read_consensus(data_dir)
     forecast = forecast if isinstance(forecast, dict) else {}
     quarter = forecast.get("quarter")
     consensus = preprocess.select_consensus(table, quarter, as_of)
@@ -601,7 +602,7 @@ def quarter_track_table(forecast_result: dict | None, data_dir: Path = DEFAULT_D
         return pd.DataFrame(columns=columns)
     quarterly, actuals = forecast_result["quarterly"], forecast_result["actuals"]
     try:
-        consensus = data_loader.load_consensus(str(_paths(data_dir)["consensus"]))
+        consensus = _read_consensus(data_dir)
     except (FileNotFoundError, ValueError):
         consensus = None
     rows: list[dict] = []
@@ -862,6 +863,30 @@ def _paths(data_dir: Path) -> dict[str, Path]:
         "raw_exports": data_dir / "raw_exports_last.csv",
         "consensus": data_dir / "consensus.csv",
     }
+
+
+# consensus.csv(약 4,800행)는 검증에 0.4초쯤 걸린다. 화면을 다시 그릴 때마다 run_consensus와 quarter_track_table이
+# 각각 다시 검증하지 않도록, 파일 내용이 같으면 한 번 읽은 표의 복사본을 돌려준다 (내용 해시로 비교, 약 1ms)
+_CONSENSUS_CACHE: dict[str, tuple[str, pd.DataFrame]] = {}
+
+
+def _read_consensus(data_dir: Path) -> pd.DataFrame:
+    """data/consensus.csv를 data_loader.load_consensus로 읽는다. 내용이 그대로면 저장해 둔 표의 복사본을 돌려준다.
+
+    Returns:
+        load_consensus와 같은 표 (호출마다 새 복사본이라 고쳐도 다른 호출에 영향 없음).
+
+    Raises:
+        FileNotFoundError, ValueError: load_consensus와 같다 (실패한 결과는 저장하지 않는다).
+    """
+    path = _paths(data_dir)["consensus"]
+    digest = hashlib.blake2b(path.read_bytes(), digest_size=16).hexdigest()  # 파일이 없으면 FileNotFoundError
+    key = str(path.resolve())
+    cached = _CONSENSUS_CACHE.get(key)
+    if cached is None or cached[0] != digest:
+        cached = (digest, data_loader.load_consensus(str(path)))
+        _CONSENSUS_CACHE[key] = cached
+    return cached[1].copy()
 
 
 def _read_table(
