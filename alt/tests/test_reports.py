@@ -245,11 +245,12 @@ def test_x04_reports_vs_consensus_as_of(ok_path, tmp_path):
 
 
 def test_repo_reports_file_is_valid():
-    """저장소 data/reports.csv가 계약을 지키는지 (2026Q4는 기존 리포트 자료 5건, 원문 대조는 팀 확인)."""
+    """저장소 data/reports.csv가 계약을 지키는지 (원문 PDF 기준 행만, 원문 대조는 팀 확인)."""
     table = data_loader.load_reports(str(ALT_DIR / "data" / "reports.csv"))
     assert len(table) >= 1
     q4 = preprocess.select_reports(table, "2026Q4", "2026-12-31")
-    assert len(q4) >= 5 and q4["report_revenue_krw"].between(1e14, 2e14).all()
+    assert len(q4) >= 1 and q4["report_revenue_krw"].between(1e14, 2e14).all()
+    assert not table["source_url"].str.contains("hankyung.com/article|fnnews.com/news").any()  # 뉴스 기사 출처 없음
 
 
 # --- 수기 정리 방식 추가분 (RP14~RP23) ------------------------------------------------------

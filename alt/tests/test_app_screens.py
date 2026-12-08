@@ -79,18 +79,21 @@ def _dataframe_with(app, column):
 
 
 def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
-    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 기존 5건과 '확인 전' 표시."""
+    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 저장소의 증권사별 최신 건과 '확인 전' 표시."""
+    repo_rows = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8").splitlines()[1:]
+    q4_brokers = {line.split(",")[1] for line in repo_rows if line.startswith("2026Q4,")}
+    n = len(q4_brokers)
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
     assert {"② 컨센서스 비교", "③ 증권사 리포트 종합"} <= {header.value for header in app.subheader}
     records = _dataframe_with(app, "기준일")
     assert len(records) == 16 and records["기준일"].iloc[0] == "2026-10-28"
     captions = "\n".join(caption.value for caption in app.caption)
-    assert "자료 마지막 날 2026-11-18" in captions and "증권사별 최신 추정 5건" in captions
+    assert "자료 마지막 날 2026-11-18" in captions and f"증권사별 최신 추정 {n}건" in captions
     reports = _dataframe_with(app, "핵심 포인트")
-    assert len(reports) == 5 and set(reports["확인"]) == {"확인 전"}
+    assert len(reports) == n and set(reports["확인"]) == {"확인 전"}
     metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["리포트"] == "5건" and metrics["판정"] in {"상회 전망", "부합", "하회 전망"}
+    assert metrics["리포트"] == f"{n}건" and metrics["판정"] in {"상회 전망", "부합", "하회 전망"}
     keys = [button.key for button in list(app.button) + list(app.sidebar.button)]
     assert "reports_collect_now" not in keys  # 자동 수집 버튼 없음 (수기 정리 방식)
 

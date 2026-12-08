@@ -9,6 +9,7 @@ quarter,broker,published_date,report_revenue_krw,key_point,source_url,recorded_b
 2026Q1,키움증권,2026-04-09,53120000000000,1Q26 실적 프리뷰 / 메모리 가격 상승 반영,https://stock.pstatic.net/stock-research/company/39/20260409_company_742153000.pdf,claude,확인필요
 2026Q1,IBK투자증권,2026-04-15,49877000000000,1Q26 매출 QoQ +51.9% 사상 최대 수준 전망,https://m.ibks.com/iko/IKO01/download.do?seq=4716&menuCode=IKO010201&attatchCd=ATTATCH1,claude,확인필요
 2026Q1,메리츠증권,2026-04-18,56095000000000,1Q26 사상 최대 실적 / 2Q 모멘텀 확대 전망,https://file.alphasquare.co.kr/media/pdfs/company-report/20260418170453824K_02.pdf,claude,확인필요
+2026Q2,유안타증권,2026-04-23,84874000000000,2Q26 영업이익 65.5조원 / 가격 모멘텀 극대화 구간,https://file.alphasquare.co.kr/media/pdfs/market-report/SK%ED%95%98%EC%9D%B4%EB%8B%89%EC%8A%A42Q2620260424%EC%9C%A0%EC%95%88%ED%83%80%EC%A6%9D%EA%B6%8C.,claude,확인필요
 2026Q2,DS투자증권,2026-04-24,77030000000000,1Q26 리뷰 / 메모리 사이클 지속 전망,https://file.alphasquare.co.kr/media/pdfs/market-report/SK%ED%95%98%EC%9D%B4%EB%8B%89%EC%8A%A41Q2620260424DS%ED%88%AC%EC%9E%90%EC%A6%9D%EA%B6%8C.,claude,확인필요
 2026Q2,IBK투자증권,2026-04-24,74035000000000,2Q26 매출 QoQ +40.8% / 영업이익률 77% 추정,https://stock.pstatic.net/stock-research/company/40/20260424_company_474578000.pdf,claude,확인필요
 2026Q2,iM증권,2026-04-24,79408000000000,2Q26 DRAM ASP +31.9% / 영업이익 58.9조원 전망,https://file.alphasquare.co.kr/media/pdfs/company-report/_23162353-000660.pdf,claude,확인필요
@@ -21,8 +22,4 @@ quarter,broker,published_date,report_revenue_krw,key_point,source_url,recorded_b
 2026Q3,삼성증권,2026-07-30,102778000000000,2Q 영업이익 60.5조 달성 / 하반기 실적 개선 지속,https://www.samsungpop.com/common.do?cmd=down&contentType=application%2Fpdf&inlineYn=Y&saveKey=research.pdf&fileName=2010%2F2026072908131231K_02_04.pdf,claude,확인필요
 2026Q3,유진투자증권,2026-07-31,100696000000000,HBM4·SOCAMM2 출하 확대 / 하반기 제품 믹스 개선,https://stock.pstatic.net/stock-research/company/63/20260731_company_823288000.pdf,claude,확인필요
 2026Q3,메리츠증권,2026-10-12,99905000000000,3Q26 영업이익 80.1조원 서프라이즈 예상,https://file.alphasquare.co.kr/media/pdfs/company-report/20261011192127697K_02.pdf,claude,확인필요
-2026Q4,다올투자증권,2026-10-29,128800000000000,분기 영업이익 100조 원 돌파 전망,https://www.hankyung.com/article/2026102920986,claude,확인필요
-2026Q4,키움증권,2026-10-29,134300000000000,DRAM 출하 +24% / ASP +17% 가정 / M15X 램프업 반영,https://bbn.kiwoom.com/rfSN3773,claude,확인필요
-2026Q4,한국투자증권,2026-11-03,136300000000000,DRAM ASP +18% / 낸드 +13% / 장기공급계약 비중 확대,https://www.hankyung.com/article/2026110315816,claude,확인필요
-2026Q4,DS투자증권,2026-11-10,128300000000000,DRAM 생산 20%대 중반 증가 / HBM4 판매 본격화,https://www.hankyung.com/article/2026111064246,claude,확인필요
-2026Q4,LS증권,2026-11-16,125100000000000,HBM4 출하가 HBM3E 첫 추월 / 1c 서버 DRAM 확대,https://www.fnnews.com/news/202611161601369417,claude,확인필요
+2026Q4,키움증권,2026-10-29,134278000000000,3Q26 영업이익 83조 기대치 소폭 상회 / 4Q26 영업이익 105조원 전망,https://bbn.kiwoom.com/rfSN3773,claude,확인필요
