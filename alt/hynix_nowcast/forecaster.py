@@ -6,6 +6,7 @@
     compare_consensus 알트 예상 범위와 매출 컨센서스 비교 (상회 전망, 부합, 하회 전망)
     compare_actual    알트 추정과 확정 실적 비교 (실적이 범위 안, 위, 아래인지와 오차)
     classify_surprise 확정 실적과 컨센서스 비교 (사후 검증용 실적 서프라이즈 구분)
+    check_report_estimates 증권사 리포트 매출 추정의 확인할 점 (직전 분기 실적, 발간일 컨센서스, 증권사 중앙값 대비)
 
 입력 표와 dict는 바꾸지 않고, 결과 dict는 호출마다 새로 만들며 값은 파이썬 기본 타입만 쓴다.
 """
@@ -687,3 +688,60 @@ def timepoint_label(months_available: object) -> str | None:
     if isinstance(months_available, bool) or not isinstance(months_available, int):
         return None
     return TIMEPOINT_BY_MONTHS.get(months_available)
+
+
+# 리포트 매출 추정 점검 기준. 경고만 한다 (행을 지우거나 집계, 판정에서 빼지 않는다)
+# 2021~2026 SK하이닉스 분기 매출은 직전 분기 대비 -34%~+60% 안에서 움직였다 (actuals.csv, 발표 정리 문서)
+REPORT_PREV_RATIO_MIN = 0.5
+REPORT_PREV_RATIO_MAX = 2.0
+REPORT_CONSENSUS_GAP_PCT = 20.0  # 발간일 컨센서스 대비
+REPORT_PEER_GAP_PCT = 15.0       # 같은 분기 증권사 추정 중앙값 대비
+REPORT_PEER_MIN = 3              # 추정이 이보다 적으면 중앙값 비교를 하지 않는다 (2건이면 어느 쪽이 튀는지 모름)
+
+
+def check_report_estimates(
+    estimates: list,
+    previous_actual_krw: object = None,
+    consensus_at_publish: list | None = None,
+) -> list[list[str]]:
+    """증권사 리포트 매출 추정을 직전 분기 실적, 발간일 컨센서스, 증권사 추정 중앙값과 비교해 확인할 점을 돌려준다.
+
+    사람이나 AI가 리포트 숫자를 옮겨 적을 때 생기는 실수(단위 착오, 영업이익과 매출 혼동, 다른 분기 값)를 찾는 경고다.
+    기준을 벗어난 추정도 그대로 집계한다 (증권사가 실제로 그렇게 전망했을 수 있으므로 원문 대조로 판단).
+
+    Args:
+        estimates: 리포트별 매출 추정(원). 선택된 리포트 표의 행 순서.
+        previous_actual_krw: 대상 분기 직전 분기의 확정 매출(원). 없거나 양수가 아니면 그 비교를 건너뛴다.
+        consensus_at_publish: 리포트별 발간일 이전(같은 날 포함) 최신 컨센서스(원, 없으면 None). None이면 건너뛴다.
+
+    Returns:
+        estimates와 같은 길이의 목록. 원소는 확인할 점 문자열 목록 (없으면 빈 목록).
+        예: ["직전 분기 실적의 2.40배", "발간일 컨센서스 대비 +27.0%", "증권사 중앙값 대비 -18.2%"]
+        중앙값은 같은 목록 전체(자기 포함)의 중앙값이라 한 건이 크게 틀려도 나머지가 함께 튀어 보이지 않는다.
+    """
+    values = [float(value) if _is_valid_number(value) and value > 0 else None for value in estimates]
+    consensus = list(consensus_at_publish) if consensus_at_publish is not None else [None] * len(values)
+    previous = float(previous_actual_krw) if _is_valid_number(previous_actual_krw) and previous_actual_krw > 0 else None
+    present = [value for value in values if value is not None]
+    median = float(pd.Series(present).median()) if len(present) >= REPORT_PEER_MIN else None
+    flags: list[list[str]] = []
+    for index, value in enumerate(values):
+        items: list[str] = []
+        if value is None:
+            flags.append(["매출 추정 값 없음"])
+            continue
+        if previous is not None:
+            ratio = value / previous
+            if not REPORT_PREV_RATIO_MIN <= ratio <= REPORT_PREV_RATIO_MAX:
+                items.append(f"직전 분기 실적의 {ratio:.2f}배")
+        matched = consensus[index] if index < len(consensus) else None
+        if _is_valid_number(matched) and matched > 0:
+            gap = round((value / matched - 1) * 100, 9)
+            if abs(gap) > REPORT_CONSENSUS_GAP_PCT:
+                items.append(f"발간일 컨센서스 대비 {gap:+.1f}%")
+        if median is not None:
+            gap = round((value / median - 1) * 100, 9)
+            if abs(gap) > REPORT_PEER_GAP_PCT:
+                items.append(f"증권사 중앙값 대비 {gap:+.1f}%")
+        flags.append(items)
+    return flags

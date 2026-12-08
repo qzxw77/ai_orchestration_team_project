@@ -2,28 +2,55 @@
 
 실행: 폴더 안에서 streamlit run app.py
 
-이 파일은 처음부터 끝까지 돌아가는 골격이다. 네 구역 함수가 이미 최소한으로 동작하므로
+이 파일은 처음부터 끝까지 돌아가는 골격이다. 각 구역 함수가 최소한으로 동작하므로
 각 담당자는 다른 사람의 구현을 기다리지 않고 자기 함수의 본문만 바꾸면 된다.
 각 함수 docstring의 '계약'은 다른 구역이 믿고 쓰는 약속이라, 바꾸려면 팀과 먼저 합의한다.
 
 [팀 규칙]
-1. 자기 구역만 고친다: 자기 함수의 본문과 docstring, 그리고 자기 함수 바로 아래에 둘 _로 시작하는 보조 함수.
-   def 줄(함수 이름, 매개변수)과 맨 아래 '실행 순서' 구역은 바꾸지 않는다.
+1. 자기 기능에 필요한 코드는 구역에 상관없이 고칠 수 있다. 기존 코드를 고치면 이전 담당의 리뷰를 받는다.
+   def 줄(함수 이름, 매개변수)은 바꾸지 않고, 맨 아래 '실행 순서' 구역에는 자기 구역 호출 한 줄만 더한다.
 2. 데이터 가공은 backend 함수 호출로만 한다. 이 파일에서 pandas를 import하지 않는다.
 3. 맨 위 import 줄은 여럿이 고치면 충돌이 나므로, 새 import가 필요하면 팀 채팅에 먼저 말한다.
-4. 위젯 key와 session_state 키는 자기 구역 접두어로 시작한다: upload_, forecast_, consensus_, exports_, details_
+4. 위젯 key와 session_state 키는 자기 구역 접두어로 시작한다: upload_, forecast_, consensus_, reports_, exports_, details_
    (같은 key가 두 번 그려지면 DuplicateWidgetID 오류가 난다)
+5. 화면 문장은 개조식으로 쓴다: 핵심을 앞에, 한 줄에 한 가지, 명사형 종결("~ 전망", "~ 필요").
 """
+
+import os
 
 import altair as alt
 import streamlit as st
 
-import backend
+# 배포 사이트(Streamlit Cloud)는 .env 대신 앱 Settings > Secrets에 키를 둔다. backend를 불러오기 전에 환경 변수로 옮긴다
+try:
+    for _name in ("ANTHROPIC_API_KEY", "USE_MOCK", "LLM_MODEL"):
+        if _name in st.secrets and not os.getenv(_name):
+            os.environ[_name] = str(st.secrets[_name])
+except FileNotFoundError:  # secrets.toml이 없으면(로컬) StreamlitSecretNotFoundError(FileNotFoundError 하위) → .env만 쓴다
+    pass
 
-st.set_page_config(page_title="알트(ALT) 대시보드", layout="wide")
-st.title("알트(ALT): 기업 매출 분석 종합 서비스")
-st.caption("첫 사례: SK하이닉스")
+import backend  # noqa: E402
+
+st.set_page_config(page_title="알트(ALT) 수출 기업 매출 분석", layout="wide")
+st.title("알트(ALT): 수출 기업 매출 분석 종합 서비스")
+st.caption("첫 사례: SK하이닉스 · 생산 거점 수출 통계로 분기 매출을 먼저 추정하고 컨센서스, 증권사 리포트와 한 화면에서 비교")
 st.caption(backend.DISCLAIMER)
+
+with st.sidebar:
+    st.markdown("**분석 기업**")
+    st.markdown(
+        "- SK하이닉스 (첫 사례)\n"
+        "- 생산 거점: 이천시, 청주시\n"
+        "- 수출 품목: 메모리 반도체(HS 854232)"
+    )
+    st.caption("기업 추가 = 생산 거점 시군구 + HS 코드 + 확정 매출 3가지 등록 (현재 구현, 검증은 SK하이닉스 1곳)")
+    st.divider()
+    st.markdown("**자료 출처 (앱은 읽기만 함)**")
+    st.caption(
+        "- 매출 컨센서스: FnGuide 분기 컨센서스를 변환한 data/consensus.csv\n"
+        "- 증권사 리포트: 조원이 리포트를 내려받아 AI로 정리하고 원문과 대조한 data/reports.csv"
+    )
+    st.divider()
 
 
 # =============================================================================
@@ -43,8 +70,7 @@ def load_upload() -> dict:
         - session_state의 upload_key, upload_result에 마지막으로 처리한 파일의 key와 결과를 둔다.
           사이드바 필터를 움직이면 스크립트 전체가 다시 실행되는데, 그때마다 같은 CSV를 다시 정제하고
           data/exports.csv에 다시 저장하지 않기 위해서다. 새 파일(key가 다름)일 때만 정제, 저장한다.
-        - 처리할 수 없는 파일은 backend가 ValueError로 알린다(필수 열 누락, 월이나 지역 형식 오류, 빈 파일,
-          읽을 수 없는 인코딩, CSV 형식 오류). 그 파일은 저장되지 않으므로 원인과 고치는 방법을 보여 주고 멈춘다.
+        - 처리할 수 없는 파일은 backend가 ValueError로 알린다. 원인과 고치는 방법을 보여 주고 멈춘다.
           그 밖의 예외는 코드 실수일 수 있어 잡지 않는다.
     """
     st.subheader("수출 자료 업로드")
@@ -56,20 +82,22 @@ def load_upload() -> dict:
         "시군구별 수출 CSV를 끌어다 놓으세요",
         type="csv",
         key="upload_file",
-        help="관세청 시군구별 품목별 수출입실적 원자료(priodTitle, sggNm, expUsdAmt 열) 또는 "
-        "같은 내용을 한글 열 이름(기간, 시군구, 수출금액)으로 담은 CSV. UTF-8과 cp949(엑셀 기본)를 읽습니다.",
+        help="- 관세청 시군구별 품목별 수출입실적 원자료(priodTitle, sggNm, expUsdAmt)\n"
+        "- 또는 한글 열 이름(기간, 시군구, 수출금액) CSV\n"
+        "- 인코딩: UTF-8, cp949(엑셀 기본)",
     )
     if uploaded is None:
         st.info(
-            "**이천시, 청주시의 메모리 반도체(HS 854232) 월별 수출 CSV를 올리면 분석이 시작됩니다.**\n\n"
+            "**업로드 → 분석 시작**\n\n"
+            "- 대상: 생산 거점(이천시, 청주시) 메모리 반도체(HS 854232) 월별 수출 CSV\n"
+            "- 예시 파일: `samples/exports_normal.csv`\n"
+            "- 원자료: 공공데이터포털 '관세청_시군구별 품목별 수출입실적'\n\n"
             "| 필요한 열 | 관세청 원자료 이름 | 한글 이름 예 |\n"
             "|---|---|---|\n"
             "| 월 | priodTitle (예: 2026.08) | 기간, 년월 |\n"
             "| 지역 | sggNm (예: 경기도 이천시) | 시군구, 지역 |\n"
             "| 수출금액 | expUsdAmt (천 달러) | 수출금액, 수출금액(천달러) |\n\n"
-            "품목 코드(hsSgn)와 수집일(collected_at)은 없어도 됩니다. "
-            "예시 파일은 `samples/exports_normal.csv`이고, 원자료는 공공데이터포털의 "
-            "'관세청_시군구별 품목별 수출입실적'에서 받을 수 있습니다."
+            "- 없어도 되는 열: 품목 코드(hsSgn), 수집일(collected_at)"
         )
         st.stop()
 
@@ -88,30 +116,30 @@ def load_upload() -> dict:
     imported = upload["imported"]
     if imported["clean_rows"] == 0:
         stored_note = (
-            "아래 화면은 이전에 저장된 수출 자료로 그립니다."
+            "- 아래 화면: 이전에 저장된 수출 자료 기준"
             if len(imported["exports"]) > 0
-            else "저장된 수출 자료도 없어 아래 지표와 차트가 비어 있을 수 있습니다."
+            else "- 저장된 수출 자료도 없음 → 아래 지표와 차트가 비어 있을 수 있음"
         )
         st.warning(
-            f"{uploaded.name}에는 이천시, 청주시의 메모리 반도체(HS 854232) 행이 없어 새로 반영된 자료가 없습니다. "
-            + stored_note
+            f"**{uploaded.name}: 새로 반영된 자료 없음**\n\n"
+            "- 원인: 이천시, 청주시 메모리 반도체(HS 854232) 행 없음\n" + stored_note
         )
     else:
         st.caption(
-            f"{uploaded.name}: {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행을 저장된 수출 자료에 반영했습니다."
+            f"{uploaded.name} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
         )
     return upload
 
 
 _UPLOAD_ERROR_HINTS = {
-    "필수 열 누락": "첫 줄의 열 이름에 월(priodTitle 또는 기간), 지역(sggNm 또는 시군구), "
-    "수출금액(expUsdAmt 또는 수출금액)이 모두 있는지 확인해 주세요. 괄호 안 '원자료 열'이 이 파일에서 읽은 열입니다.",
-    "월 형식 오류": "월 값은 2026.08, 2026-08, 202608처럼 연도 4자리와 월이 함께 있어야 합니다.",
-    "지역 형식 오류": "지역 열에 '경기도 이천시', '충청북도 청주시'처럼 이천시나 청주시 행이 있는지 확인해 주세요.",
-    "빈 파일": "파일이 비어 있습니다. 내려받기가 끝난 파일인지 확인해 주세요.",
-    "인코딩 오류": "엑셀에서 '다른 이름으로 저장 > CSV UTF-8(쉼표로 분리)'로 다시 저장해 주세요.",
-    "CSV 형식 오류": "쉼표로 구분된 CSV인지 확인해 주세요. 엑셀 파일(.xlsx)의 확장자만 바꾼 파일은 읽을 수 없습니다.",
-    "용량 초과": "파일은 5MB, 10만 행까지 올릴 수 있습니다. 필요한 기간(예: 최근 2년)과 지역(이천시, 청주시)만 남겨 다시 저장해 주세요.",
+    "필수 열 누락": "첫 줄 열 이름에 월(priodTitle 또는 기간), 지역(sggNm 또는 시군구), "
+    "수출금액(expUsdAmt 또는 수출금액) 3개 모두 있는지 확인 (괄호 안 '원자료 열' = 이 파일에서 읽은 열)",
+    "월 형식 오류": "월 값은 연도 4자리 + 월 (예: 2026.08, 2026-08, 202608)",
+    "지역 형식 오류": "지역 열에 '경기도 이천시', '충청북도 청주시' 행이 있는지 확인",
+    "빈 파일": "내용 없는 파일 → 내려받기가 끝난 파일인지 확인",
+    "인코딩 오류": "엑셀 '다른 이름으로 저장 > CSV UTF-8(쉼표로 분리)'로 다시 저장",
+    "CSV 형식 오류": "쉼표로 구분된 CSV인지 확인 (.xlsx 확장자만 바꾼 파일은 읽을 수 없음)",
+    "용량 초과": "상한 5MB, 10만 행 → 필요한 기간(예: 최근 2년)과 지역(이천시, 청주시)만 남겨 다시 저장",
 }
 
 
@@ -120,10 +148,10 @@ def _show_upload_error(file_name: str, exc: ValueError) -> None:
     message = str(exc)
     hint = next(
         (text for prefix, text in _UPLOAD_ERROR_HINTS.items() if message.startswith(prefix)),
-        "파일 내용과 형식을 확인해 주세요.",
+        "파일 내용과 형식 확인",
     )
-    st.error(f"**{file_name}** 파일을 처리하지 못했습니다.\n\n원인: {message}", icon="🚫")
-    st.markdown(f"- 고치는 방법: {hint}\n- 이 파일의 내용은 저장하지 않았습니다. 고친 파일을 다시 올려 주세요.")
+    st.error(f"**{file_name} 처리 실패**\n\n- 원인: {message}", icon="🚫")
+    st.markdown(f"- 고치는 방법: {hint}\n- 이 파일 내용은 저장하지 않음 → 고친 파일을 다시 업로드")
 
 
 # =============================================================================
@@ -134,7 +162,7 @@ def render_forecast(upload: dict) -> dict | None:
 
     계약:
         upload: load_upload()의 반환값
-        반환: backend.run_forecast의 결과 dict (D 구역이 브리프와 표에 쓴다). 예측을 실행하지 못했으면 None
+        반환: backend.run_forecast의 결과 dict (E, F, D 구역이 쓴다). 예측을 실행하지 못했으면 None
 
     구현 메모:
         - 사이드바 selectbox로 대상 분기를 고른다. 목록은 backend.list_target_quarters(),
@@ -144,10 +172,10 @@ def render_forecast(upload: dict) -> dict | None:
           data/forecasts.csv에 같은 기록이 쌓이고 LLM을 다시 부르지 않기 위해서다.
         - 예측할 수 없는 분기(status가 "ok"가 아님)는 숫자 대신 result["brief"]의 안내 문장을 보여 준다.
         - run_forecast의 ValueError, FileNotFoundError는 st.error로 안내하고 None을 돌려준다.
-        -오류가 나면 보관한 결과도 비워, 다른 위젯을 움직였을 때 예전 숫자가 다시 보이지 않게 한다.
-        - 보관한 결과는 data 폴더의 파일이 바뀐 것을 모르므로, 사이드바 '최신 자료로 다시 예측' 버튼으로 새로 실행한다.  
+        - 오류가 나면 보관한 결과도 비워, 다른 위젯을 움직였을 때 예전 숫자가 다시 보이지 않게 한다.
+        - 보관한 결과는 data 폴더의 파일이 바뀐 것을 모르므로, 사이드바 '최신 자료로 다시 예측' 버튼으로 새로 실행한다.
     """
-    st.subheader("매출 예측")
+    st.subheader("① 매출 예측")
     if "forecast_cache_key" not in st.session_state:  # 초기화 관용구: 세션에서 처음 한 번만 만든다
         st.session_state.forecast_cache_key = None
         st.session_state.forecast_result = None
@@ -156,33 +184,27 @@ def render_forecast(upload: dict) -> dict | None:
     refresh = st.sidebar.button(
         "최신 자료로 다시 예측",
         key="forecast_refresh",
-        help="data 폴더의 확정 매출(actuals.csv)이나 환율(fx.csv)을 바꿨을 때 눌러 주세요. "
-        "같은 분기는 다시 계산하지 않고 보관한 결과를 보여 주기 때문입니다.",
+        help="- data 폴더의 확정 매출(actuals.csv)·환율(fx.csv) 변경 시 사용\n"
+        "- 같은 분기는 보관한 결과를 재사용하므로 새로 계산하려면 클릭",
     )
     cache_key = (upload["key"], quarter)
     if st.session_state.forecast_cache_key == cache_key and not refresh:  # 같은 업로드, 같은 분기면 보관한 결과를 쓴다
-    
         result = st.session_state.forecast_result
     else:
         try:
             result = backend.run_forecast(quarter)
         except (ValueError, FileNotFoundError) as exc:
             st.session_state.forecast_cache_key = None  # 예전 결과가 다시 보이지 않게 비운다
-            
             st.session_state.forecast_result = None
             _show_forecast_error(quarter, exc)
             return None
-        
         st.session_state.forecast_cache_key = cache_key
         st.session_state.forecast_result = result
 
     if result["status"] != "ok":
-        st.warning(f"**{quarter} 매출은 아직 추정할 수 없습니다.**\n\n{result['brief']}")
+        st.warning(f"**{quarter} 매출 추정 불가**\n\n- {result['brief']}")
         if result["status"] == "no_data":
-            st.caption(
-                "수출 CSV를 올렸는데도 이 안내가 나오면 환율 자료(data/fx.csv)가 있는지 확인해 주세요. "
-                "예측에는 수출과 환율이 모두 필요합니다."
-            )
+            st.caption("- 수출 CSV를 올렸는데도 이 안내가 보이면 환율 자료(data/fx.csv) 확인 (예측 = 수출 + 환율 필요)")
         return result
 
     _show_forecast_metrics(result["facts"])
@@ -199,43 +221,47 @@ def _select_forecast_quarter() -> str:
         quarters,
         index=index,
         key="forecast_quarter",
-        help="수출 자료가 있는 분기와 진행 중인 분기를 고를 수 있습니다. "
-        "기본값은 이천시와 청주시 수출이 모두 집계된 가장 최근 달의 분기입니다.",
+        help="- 선택 가능: 수출 자료가 있는 분기 + 진행 중인 분기\n"
+        "- 기본값: 이천시·청주시 수출이 모두 집계된 가장 최근 달의 분기",
     )
 
 
 def _show_forecast_metrics(facts: dict) -> None:
     """facts의 표시용 문자열로 핵심 지표 4개와 판정 한 줄을 보여 준다."""
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4 = st.columns([1, 1.6, 0.9, 0.9])  # 범위 문자열이 잘리지 않게 넓힌다
     col1.metric(
         f"{facts['quarter']} 예상 매출",
         facts["estimate"],
-        help="최근 4개 분기의 '매출 ÷ 원화 환산 수출' 비율로 적용 비율을 정해 이번 분기 수출에 곱해 추정했습니다. "
-        "적용 비율은 평균, 최근 값, 추세 연장 세 규칙 중 지난 분기들에서 오차가 가장 작았던 규칙으로 정합니다.",
+        help="- 계산: 분기 수출 추정 × 적용 비율 × 분기 평균 환율\n"
+        "- 적용 비율: 과거 4개 분기 '매출 ÷ 원화 환산 수출' 비율에 평균·직전 분기·추세 연장 3가지 규칙 적용\n"
+        "- 규칙 선택: 대상 분기 전 발표된 분기에서 오차가 가장 작았던 규칙 자동 선택(auto)",
     )
-    col2.metric("예상 범위", facts["range"], help="같은 방식으로 과거 분기를 추정했을 때 오차의 60%가 들어온 폭을 중앙값 양쪽에 적용한 범위입니다. 반영된 수출 개월이 적을수록 넓어집니다.")
-    col3.metric("직전 분기 대비", facts["qoq"], help="직전 분기 확정 매출과 비교한 예상 매출의 변화율입니다.")
+    col2.metric(
+        "예상 범위",
+        facts["range"],
+        help="- 같은 방식으로 과거 분기를 추정했을 때 오차의 60%가 들어온 폭을 중앙값 양쪽에 적용\n"
+        "- 반영된 수출 개월이 적을수록 넓어짐",
+    )
+    col3.metric("직전 분기 대비", facts["qoq"], help="- 직전 분기 확정 매출 대비 예상 매출 변화율")
     col4.metric(
         "반영된 수출 개월",
         facts["months"],
-        help="이번 분기 3개월 중 수출 자료가 공표된 개월 수입니다. "
-        "분기 3개월 중 아직 공표되지 않은 달이 있으면, 지금까지의 월평균으로 3개월치를 추정해 계산합니다.\n\n"
-        "예: 10월, 11월 수출 합계가 80억 달러면 80 ÷ 2 × 3 = 120억 달러로 봅니다.\n\n"
-        "반영된 달이 적을수록 추정이 불확실합니다.",
+        help="- 이번 분기 3개월 중 수출 자료가 공표된 개월 수\n"
+        "- 미공표 달: 지금까지의 월평균으로 3개월치 추정 (예: 10\\~11월 합계 80억 달러 → 80 ÷ 2 × 3 = 120억 달러)\n"
+        "- 반영된 달이 적을수록 불확실성 증가",
     )
-    st.caption(f"수출 이상치 판정: {facts['anomaly']} · 지난 분기 가이던스와 비교: {facts['consistency']}")
+    st.markdown(f"- 최근 월 수출 이상치 판정: **{facts['anomaly']}**\n- 직전 분기 가이던스와 방향 비교: **{facts['consistency']}**")
 
 
 def _show_forecast_error(quarter: str, exc: Exception) -> None:
     """run_forecast가 낸 오류의 원인과 확인할 곳을 보여 준다."""
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
-        st.error(f"**{quarter} 매출을 예측하지 못했습니다.**\n\n원인: 확정 분기 매출 파일(data/actuals.csv)을 찾을 수 없습니다.", icon="🚫")
-        st.markdown("- 확인할 곳: 저장소 `alt/data` 폴더 안에 `actuals.csv`가 있는지, 이름이 바뀌지 않았는지 확인해 주세요.")
+        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
+        st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
     else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이라 그대로 보여 준다
-        st.error(f"**{quarter} 매출을 예측하지 못했습니다.**\n\n원인: {exc}", icon="🚫")
-        st.markdown("- 확인할 곳: `data/actuals.csv`의 형식이나 `data/transcripts/`의 컨콜 파일 인코딩을 확인해 주세요.")
-    st.markdown("- 파일을 고친 뒤 사이드바의 '최신 자료로 다시 예측'을 눌러 주세요.")
-
+        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: {exc}", icon="🚫")
+        st.markdown("- 확인할 곳: `data/actuals.csv` 형식, `data/transcripts/` 컨콜 파일 인코딩")
+    st.markdown("- 파일 수정 후 사이드바 '최신 자료로 다시 예측' 클릭")
 
 
 # =============================================================================
@@ -264,7 +290,7 @@ def render_consensus(result: dict | None) -> None:
         backend.consensus_window 기간(이 분기가 FQ1이었던 기간)만 보여 준다.
         반환값은 None이다.
     """
-    st.subheader("컨센서스 비교")
+    st.subheader("② 컨센서스 비교")
     if result is None:
         st.info("- 매출 예측 결과 없음 → 컨센서스 비교 불가")
         return
@@ -301,9 +327,9 @@ def render_consensus(result: dict | None) -> None:
     if actual["status"] == "ok":
         lines.append(
             f"- 실적 발표됨: 실제 {backend.trillion_text(actual['actual_krw'])}, 알트 오차 {facts['actual_error']}, "
-            f"실적은 알트 {actual['position']} · 알트 값은 지금 자료로 다시 계산한 {backend.POSTHOC_NOTE} 값"
+            f"실적은 알트 {actual['position']} (알트 값은 지금 자료로 다시 계산한 {backend.POSTHOC_NOTE} 값)"
         )
-    lines.append(f"- 출처: {facts['source']} · 기준일 {facts['consensus_date']} · 판정 대상은 주가가 아닌 매출")
+    lines.append(f"- 출처: {facts['source']}, 기준일 {facts['consensus_date']} (판정 대상은 주가가 아닌 매출)")
     st.markdown("\n".join(lines))
     _show_consensus_band(view, result)
     window = _show_consensus_timeline(view, result)
@@ -312,15 +338,17 @@ def render_consensus(result: dict | None) -> None:
         st.dataframe(backend.consensus_display_table(backend.consensus_window_history(view, result)), hide_index=True)
 
 
-def _load_consensus_view(result: dict) -> dict | None:
-    """backend.run_consensus를 부르고, 파일이 없거나 잘못됐으면 안내를 보여 주고 None을 돌려준다."""
+def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
+    """backend.run_consensus를 부르고, 파일이 없거나 잘못됐으면 (show_errors면 안내를 보여 주고) None을 돌려준다."""
     try:
         return backend.run_consensus(result["forecast"], result["as_of"], actuals=result.get("actuals"))
     except FileNotFoundError:
-        st.warning("- 컨센서스 파일(data/consensus.csv) 없음 → convert_fnguide.py로 만든다")
+        if show_errors:
+            st.warning("- 컨센서스 파일(data/consensus.csv) 없음 → convert_fnguide.py로 만든다")
         return None
     except ValueError as exc:
-        st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/consensus.csv", icon="🚫")
+        if show_errors:
+            st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/consensus.csv", icon="🚫")
         return None
 
 
@@ -334,7 +362,7 @@ def _show_consensus_band(view: dict, result: dict) -> None:
          "row": "매출(조 원)"},
     ]
     bar = alt.Chart(alt.Data(values=band)).mark_bar(height=26, opacity=0.25, color="#4C78A8").encode(
-        x=alt.X("from:Q", title="매출 (조 원) · 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
+        x=alt.X("from:Q", title="매출 (조 원), 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
         x2="to:Q",
         y=alt.Y("row:N", title=None, axis=None),
     )
@@ -355,13 +383,13 @@ _TIMELINE_COLORS = ["#E45756", "#4C78A8", "#7F7F7F"]  # 그래프에 있는 종�
 def _show_consensus_timeline(view: dict, result: dict) -> dict:
     """이 분기가 FQ1이었던 기간의 일별 컨센서스, 알트 추정 가로선, 증권사 리포트 추정 점을 한 그래프로 그린다.
 
-    증권사 점은 기능 2(리포트 종합)가 reports_view를 넘기면 함께 그려진다. 지금은 None을 넘긴다.
+    리포트 점은 F 구역과 같은 backend.run_reports 결과를 조용히 읽어 얹는다 (리포트 파일 오류는 F 구역이 알린다).
 
     Returns:
         backend.consensus_window 결과 (기록 표 제목에 기간을 쓰려고 돌려준다).
     """
     window = backend.consensus_window(view, result)
-    reports_view = None  # 기능 2(리포트 종합)를 합칠 때 backend.run_reports 결과로 바꾼다
+    reports_view = _load_reports_view(result, show_errors=False)
     timeline = backend.consensus_timeline_table(view, reports_view, result)
     notes = [f"- {note}" for note in window["notes"]]
     if len(timeline) == 0:
@@ -408,7 +436,7 @@ def _show_quarter_track(result: dict) -> None:
     track = backend.quarter_track_table(result)
     if len(track) == 0:
         return
-    st.markdown("**분기별 실제 매출 · 알트 추정 · 컨센서스**")
+    st.markdown("**분기별 실제 매출 / 알트 추정 / 컨센서스**")
     long = backend.track_chart_long(track)
     labels = list(backend.TRACK_SERIES_LABELS.values())
     color = alt.Color("series:N", title=None, scale=alt.Scale(domain=labels, range=["#333333", "#4C78A8", "#E45756"]))
@@ -435,15 +463,15 @@ def _show_quarter_track(result: dict) -> None:
         "- 채운 점과 선: 실적이 나온 분기를 t3(분기 종료 다음 달 16일) 시점으로 지금 자료로 다시 계산한 값 (사후 재계산). "
         "컨센서스는 t3 직전 영업일 값, 알트는 3개월 수출 반영 값\n"
         "- 속이 빈 마름모와 점선 범위: 실적 발표 전 예측 대상 분기의 현재 값 (알트는 지금 반영된 개월 수 기준, "
-        "컨센서스는 예측 실행일 이전 최신 값). 기준 시점이 달라 선으로 잇지 않는다\n"
+        "컨센서스는 예측 실행일 이전 최신 값). 기준 시점이 달라 선으로 잇지 않음\n"
         f"- 사후 검증 요약(검증 기준 평가 기간 {_md_tilde(summary['eval_period'])} 중 자료가 있는 {summary['scored']}/"
-        f"{summary['eval_total']}개 분기, {_md_tilde(summary['quarters'])}): 알트 판정 적중 {summary['alt_hits']}개 · "
+        f"{summary['eval_total']}개 분기, {_md_tilde(summary['quarters'])}): 알트 판정 적중 {summary['alt_hits']}개, "
         f"'항상 부합' 기준선 {summary['baseline_hits']}개 (보고용, 합격 기준 아님)\n"
-        "- 실적 서프라이즈: 실적 ÷ 컨센서스 - 1이 ±5.3%(검증 기준의 t3 컨센서스 MAPE) 밖이면 상회·하회"
+        "- 실적 서프라이즈: 실적 ÷ 컨센서스 - 1이 ±5.3%(검증 기준의 t3 컨센서스 MAPE) 밖이면 상회 또는 하회"
     )
     if summary["scored"] < summary["eval_total"]:
         st.caption(
-            "- 평가 기간 전체를 채우려면 2021-01부터의 수출·환율 자료가 필요: "
+            "- 평가 기간 전체를 채우려면 2021-01부터의 수출, 환율 자료가 필요: "
             "`python backend.py --full-refresh --start 2021-01`"
         )
 
@@ -451,6 +479,157 @@ def _show_quarter_track(result: dict) -> None:
 def _md_tilde(text: str) -> str:
     """마크다운에서 "~"가 취소선으로 바뀌지 않게 이스케이프한다."""
     return str(text).replace("~", "\\~")
+
+
+# =============================================================================
+# F. 리포트 종합 (기능 2: 조원이 정리해 올린 data/reports.csv)
+# =============================================================================
+def render_reports(result: dict | None) -> None:
+    """증권사 리포트 추정을 증권사별 최신 1건으로 모아 요약 지표, 핵심 정리, 비교 차트, 표로 보여 준다.
+
+    계약:
+        result: render_forecast()의 반환값. None이면 안내만 보여 준다.
+        자료는 조원이 리포트를 내려받아 AI로 정리하고 원문과 대조해 올린 data/reports.csv뿐이다
+        (앱은 리포트를 수집하거나 LLM을 부르지 않는다). 분기는 사이드바의 대상 분기를 그대로 쓴다.
+        실적이 발표된 분기는 발표 전날까지 발간된 리포트만 집계한다 (backend.run_reports).
+        매출 추정 외에 '수출 환산(억 달러)'도 함께 보여 준다: 알트가 쓴 '분기 수출 1달러당 매출'로
+        각 추정(증권사, 컨센서스)을 그 매출에 필요한 생산 거점 분기 수출로 바꾼 값이다.
+        session_state는 쓰지 않는다. 위젯 key는 reports_로 시작한다.
+        key_point는 st.dataframe으로만 보여 준다 (마크다운으로 해석하지 않음).
+    """
+    st.subheader("③ 증권사 리포트 종합")
+    if result is None:
+        st.info("- 매출 예측 결과 없음 → 리포트 비교 불가")
+        return
+    view = _load_reports_view(result, show_errors=True)
+    if view is None:
+        return
+    facts, summary, export = view["facts"], view["summary"], view["export"]
+    scope = _reports_scope_note(view)
+    if summary["status"] != "ok":
+        st.info(
+            f"- {facts['quarter']} 리포트 미등록 → data/reports.csv에 그 분기 행 추가 (README '증권사 리포트 정리' 절차)\n"
+            f"- {scope}"
+        )
+        return
+    consensus_view = _load_consensus_view(result, show_errors=False)
+    alt_estimate = result["facts"]["estimate"] if result["status"] == "ok" else "-"
+
+    st.markdown("**매출 기준**")
+    col1, col2, col3, col4 = st.columns([0.8, 1, 1.6, 1])
+    col1.metric("리포트", facts["count"], help=f"- 증권사별 최신 1건만 집계\n- 최신 발간일: {facts['latest_date']}")
+    col2.metric("리포트 추정 평균", facts["mean"])
+    col3.metric("최저~최고", facts["range"])
+    col4.metric("알트 추정", alt_estimate)
+
+    if export["available"]:
+        consensus_export = "-"
+        if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
+            consensus_export = backend.export_text(
+                consensus_view["consensus"]["consensus_revenue_krw"] / export["krw_per_export_usd"]
+            )
+        st.markdown("**수출 기준 (생산 거점 분기 수출로 환산)**")
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric(
+            "알트 분기 수출 추정",
+            backend.export_text(export["alt_quarter_export_usd"]),
+            help=f"- 반영 {export['months_available']}개월 수출 × 3 ÷ 반영 개월",
+        )
+        col2.metric("컨센서스 함의 수출", consensus_export, help="- 매출 컨센서스 ÷ 알트 '수출 1달러당 매출'")
+        col3.metric("리포트 평균 함의 수출", backend.export_text(export["mean_export_usd"]))
+        col4.metric(
+            "수출 1달러당 매출",
+            f"{export['krw_per_export_usd']:,.0f}원",
+            help="- 알트 예상 매출 ÷ 알트 분기 수출 추정 (= 적용 비율 × 분기 평균 환율)",
+        )
+        st.caption("- 함의 수출 = 그 매출이 나오려면 필요한 이천, 청주 분기 수출 (알트 환산 계수 기준, 참고값)")
+
+    highlights = backend.reports_highlights(view, consensus_view, result)
+    if highlights:
+        with st.container(border=True):
+            st.markdown("**핵심 정리**")
+            st.markdown("\n".join(f"- {_md_tilde(item)}" for item in highlights))
+
+    _show_reports_chart(backend.revenue_comparison_table(view, consensus_view, result))
+    checks = backend.reports_checks(view, consensus_view, result)
+    table = backend.reports_display_table(
+        view["table"],
+        export["krw_per_export_usd"],
+        consensus_view["history"] if consensus_view is not None else None,
+        checks,
+    )
+    st.dataframe(
+        table,
+        hide_index=True,
+        column_config={"원문": st.column_config.LinkColumn("원문", display_text=r"https?://(?:www\.)?([^/]+)")},
+    )
+    lines = [
+        f"- {scope}",
+        "- 핵심 포인트: 조원이 리포트 원문을 AI로 정리한 한 줄 요약 (원문은 링크로만 연결, 투자의견과 목표주가 미표시)",
+    ]
+    if "확인" in table.columns:
+        lines.append("- 확인 전: 아직 원문과 대조하지 않은 행 (checked_by 확인필요) → 대조한 조원 ID로 바꿔 커밋")
+    if "점검" in table.columns:
+        lines.append(
+            "- 점검: 직전 분기 실적의 0.5\\~2배, 발간일 컨센서스 ±20%, 증권사 중앙값 ±15% 밖(3건 이상일 때) → "
+            "원문에서 숫자, 단위, 분기 다시 확인 (경고만, 집계에는 포함)"
+        )
+    st.caption("\n".join(lines))
+
+
+def _load_reports_view(result: dict, show_errors: bool) -> dict | None:
+    """backend.run_reports를 부르고, 파일이 없거나 잘못됐으면 (show_errors면 안내를 보여 주고) None을 돌려준다."""
+    try:
+        return backend.run_reports(result["target_quarter"], result["as_of"], forecast_result=result)
+    except FileNotFoundError:
+        if show_errors:
+            st.warning("- 리포트 파일(data/reports.csv) 없음 → 열 이름 줄만 있는 파일이라도 둔다")
+        return None
+    except ValueError as exc:
+        if show_errors:
+            st.error(
+                f"**리포트 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/reports.csv "
+                "(`python backend.py --check-reports`로 같은 검사를 커밋 전에 돌릴 수 있음)",
+                icon="🚫",
+            )
+        return None
+
+
+def _reports_scope_note(view: dict) -> str:
+    """리포트 집계 범위 한 줄 (실적 발표된 분기는 발표 전날까지)."""
+    if view["announced_date"]:
+        note = f"집계 범위: 실적 발표({view['announced_date']}) 전날 {view['cutoff']}까지 발간된 리포트"
+        if view["excluded_after_announcement"]:
+            note += f" (발표 뒤 발간 {view['excluded_after_announcement']}건 제외)"
+        return note
+    return f"집계 범위: 예측 실행일 {view['cutoff']}까지 발간된 리포트"
+
+
+def _show_reports_chart(table: object) -> None:
+    """증권사 추정, 컨센서스, 알트 추정을 매출 축 위의 점으로 그린다 (툴팁에 수출 환산)."""
+    if len(table) == 0:
+        return
+    chart = (
+        alt.Chart(table)
+        .mark_circle(size=220)
+        .encode(
+            x=alt.X("revenue_trillion:Q", title="분기 매출 추정 (조 원)", scale=alt.Scale(zero=False)),
+            y=alt.Y("name:N", title=None, sort=alt.EncodingSortField(field="revenue_trillion", order="descending")),
+            color=alt.Color(
+                "kind:N",
+                title="구분",
+                scale=alt.Scale(domain=["증권사", "컨센서스", "알트 추정"], range=["#9AA5B1", "#E45756", "#4C78A8"]),
+            ),
+            tooltip=[
+                alt.Tooltip("name:N", title="이름"),
+                alt.Tooltip("date:N", title="기준일"),
+                alt.Tooltip("revenue_trillion:Q", title="매출(조 원)", format=",.1f"),
+                alt.Tooltip("export_100m_usd:Q", title="수출 환산(억 달러)", format=",.1f"),
+            ],
+        )
+        .properties(height=36 * len(table) + 40)
+    )
+    st.altair_chart(chart, width="stretch")
 
 
 # =============================================================================
@@ -469,37 +648,20 @@ def render_exports(upload: dict) -> None:
     """
     imported = upload["imported"]
 
-    st.subheader("이천시 · 청주시 수출 현황")
-    st.caption("메모리 반도체 HS 854232 | 업로드 반영 결과와 월별 추이")
+    st.subheader("생산 거점 수출 현황 (이천시 · 청주시)")
+    st.caption("메모리 반도체 HS 854232 · 업로드 반영 결과와 월별 추이")
 
     col1, col2, col3, col4 = st.columns(4)
+    col1.metric("올린 행", f"{imported['raw_rows']:,}행", help="- 업로드한 CSV 전체 행 수")
+    col2.metric("정제 후 반영된 행", f"{imported['clean_rows']:,}행", help="- 대상 지역·품목으로 정제한 행 수")
+    col3.metric("새로 추가된 행", f"{imported['added']:,}행", help="- 저장 표에 없던 월·지역·품목 행 수")
+    col4.metric("기존 행 갱신", f"{imported['updated']:,}행", help="- 저장 표에 이미 있어 새 값으로 교체한 행 수")
 
-    col1.metric(
-        "올린 행",
-        f"{imported['raw_rows']:,}행",
-        help="업로드한 CSV의 전체 행 수입니다.",
+    st.markdown(
+        "- 같은 월·지역·품목: 새 값으로 갱신 / 없던 달: 추가\n"
+        "- 예: 2026-09까지 저장된 상태에서 2026-10까지 든 파일 업로드 → 10월 이천시·청주시 2행 추가, 나머지 갱신\n"
+        "- 위 지표 = 업로드 반영 결과 / 사이드바 필터 = 차트에만 적용"
     )
-    col2.metric(
-        "정제 후 반영된 행",
-        f"{imported['clean_rows']:,}행",
-        help="백엔드에서 대상 지역과 품목으로 정제한 행 수입니다.",
-    )
-    col3.metric(
-        "새로 추가된 행",
-        f"{imported['added']:,}행",
-        help="이번 업로드에서 저장 표에 없던 월·지역·품목의 행 수입니다.",
-    )
-    col4.metric(
-        "기존 행 갱신",
-        f"{imported['updated']:,}행",
-        help="이번 업로드의 키가 저장 표에 이미 있어 새 행으로 교체한 수입니다.",
-    )
-
-    st.caption(
-        "같은 월·지역·품목이 이미 저장돼 있으면 새 값으로 갱신하고, 없던 달이면 추가합니다. "
-        "예: 2026-09까지 저장된 상태에서 2026-10까지 든 파일을 올리면 10월의 이천시·청주시 2행이 추가되고 나머지는 갱신됩니다."
-    )
-    st.caption("위 지표는 업로드 반영 결과이며, 아래 필터는 차트에만 적용됩니다.")
 
     # 다른 구역의 상태는 변경하지 않는다.
     if "exports_months" not in st.session_state:
@@ -510,16 +672,13 @@ def render_exports(upload: dict) -> None:
         min_value=6,
         max_value=36,
         key="exports_months",
-        help="자료가 있는 마지막 N개 월을 표시합니다. 누락된 달은 채우지 않습니다.",
+        help="- 자료가 있는 마지막 N개 월 표시\n- 누락된 달은 채우지 않음",
     )
 
-    table = backend.exports_chart_table(
-        imported["exports"],
-        last_months=months,
-    )
+    table = backend.exports_chart_table(imported["exports"], last_months=months)
 
     if len(table) == 0:
-        st.info("차트로 표시할 이천시·청주시 수출 자료가 없습니다.")
+        st.info("- 차트로 표시할 이천시·청주시 수출 자료 없음")
         return
 
     options = list(table.columns)
@@ -529,25 +688,18 @@ def render_exports(upload: dict) -> None:
     else:
         # 데이터가 아니라 위젯의 선택 상태만 정리한다.
         st.session_state["exports_regions"] = [
-            region
-            for region in st.session_state["exports_regions"]
-            if region in options
+            region for region in st.session_state["exports_regions"] if region in options
         ]
 
-    regions = st.sidebar.multiselect(
-        "차트에 표시할 지역",
-        options=options,
-        key="exports_regions",
-    )
+    regions = st.sidebar.multiselect("차트에 표시할 지역", options=options, key="exports_regions")
 
     if not regions:
-        st.info("사이드바에서 지역을 하나 이상 선택해 주세요.")
+        st.info("- 사이드바에서 지역 1개 이상 선택 필요")
         return
 
-    st.caption(f"표시 구간: {table.index[0]} ~ {table.index[-1]}")
     st.caption(
-        f"최근 관측월 {months}개 요청 / 실제 {len(table)}개 월 표시 / "
-        "단위: 억 달러 / 출처: 관세청 시군구별 수출"
+        f"표시 구간 {table.index[0]} ~ {table.index[-1]} · 최근 관측월 {months}개 요청 / 실제 {len(table)}개 월 · "
+        "단위 억 달러 · 출처 관세청 시군구별 수출"
     )
 
     chart = (
@@ -556,25 +708,18 @@ def render_exports(upload: dict) -> None:
         .mark_line(point=True)
         .encode(
             x=alt.X("ym:O", title="월"),
-            y=alt.Y(
-                "export_100m_usd:Q",
-                title="수출 (억 달러)",
-                axis=alt.Axis(format=",.1f"),
-            ),
+            y=alt.Y("export_100m_usd:Q", title="수출 (억 달러)", axis=alt.Axis(format=",.1f")),
             color=alt.Color("region:N", title="지역"),
             tooltip=[
                 alt.Tooltip("ym:O", title="월"),
                 alt.Tooltip("region:N", title="지역"),
-                alt.Tooltip(
-                    "export_100m_usd:Q",
-                    title="수출 (억 달러)",
-                    format=",.2f",
-                ),
+                alt.Tooltip("export_100m_usd:Q", title="수출 (억 달러)", format=",.2f"),
             ],
         )
         .properties(height=380)
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
+
 
 # =============================================================================
 # D. 브리프와 상세 표 (담당: 이다현)
@@ -588,42 +733,44 @@ def render_details(upload: dict, result: dict | None) -> None:
     """
     st.subheader("브리프와 상세 자료")
     if result is None:
-        st.info("예측을 실행하지 못해 브리프, 분기 집계, 예측 이력은 보여 줄 수 없습니다.")
+        st.info("- 예측 실행 실패 → 브리프, 분기 집계, 예측 이력 표시 불가")
     elif result["status"] == "ok":
         brief = result["brief"]
         with st.container(border=True):
             st.markdown(f"**{result['target_quarter']} 요약 브리프**")
-            st.markdown(brief.replace("~", "\\~"))
+            items = [line.strip() for line in brief.splitlines() if line.strip()]
+            st.markdown("\n".join(f"- {item}" for item in items).replace("~", "\\~"))
             if brief.startswith("[MOCK]"):
                 st.caption(
-                    "[MOCK]은 USE_MOCK=true 상태라 정해진 문장 틀로 만든 예시 문장이라는 표시입니다. "
-                    ".env에서 USE_MOCK=false로 바꾸면 실제 Claude가 쓴 문장이 나옵니다."
+                    "- [MOCK] = USE_MOCK=true 상태의 고정 문장 틀 예시\n"
+                    "- .env에서 USE_MOCK=false → 실제 Claude 작성 문장"
                 )
             _show_llm_status(result.get("llm"))
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["정제된 수출 자료", "분기 집계", "예측 이력", "올린 원본 CSV"])
-    
+
     with tab_clean:
-        st.caption("이천시, 청주시 HS 854232 월별 수출입니다. 저장돼 있던 자료와 이번 업로드를 합친 전체입니다.")
+        st.caption("- 이천시·청주시 HS 854232 월별 수출 (저장 자료 + 이번 업로드 전체)")
         st.dataframe(backend.exports_display_table(upload["imported"]["exports"]), hide_index=True)
-        
+
     with tab_quarter:
         if result is None:
-            st.info("예측 결과가 없어 분기 집계를 보여 줄 수 없습니다.")
+            st.info("- 예측 결과 없음 → 분기 집계 표시 불가")
         else:
-            st.caption("두 지역 수출이 모두 있는 달만 더한 분기 합계와, 그 분기의 평균 환율입니다.")
+            st.caption("- 두 지역 수출이 모두 있는 달만 더한 분기 합계 + 분기 평균 환율")
             st.dataframe(backend.quarterly_display_table(result["quarterly"]), hide_index=True)
-            
+
     with tab_history:
         if result is None:
-            st.info("예측 결과가 없어 예측 이력을 보여 줄 수 없습니다.")
+            st.info("- 예측 결과 없음 → 예측 이력 표시 불가")
         else:
-            st.caption(f"{result['target_quarter']} 예측을 언제 어떻게 했는지 보여 줍니다. 같은 날 다시 실행하면 그날 값은 덮어씁니다.")
+            st.caption(f"- {result['target_quarter']} 예측 실행 기록 · 같은 날 다시 실행하면 그날 값 덮어씀")
             st.dataframe(backend.history_display_table(result["history"]), hide_index=True)
-            
+
     with tab_raw:
-        st.caption("올린 CSV를 가공하지 않고 그대로 보여 줍니다. 다른 지역, 다른 품목 행도 들어 있습니다.")
+        st.caption("- 올린 CSV 원본 그대로 (다른 지역·품목 행 포함)")
         st.dataframe(upload["raw"], column_config=_raw_column_labels(upload["raw"]), hide_index=True)
+
 
 def _show_llm_status(llm: dict | None) -> None:
     """브리프 아래에 LLM 호출 결과를 보여 준다 (13주차 실패 방어).
@@ -636,7 +783,7 @@ def _show_llm_status(llm: dict | None) -> None:
     if not llm:
         return
     if llm["llm_message"]:
-        st.warning(f"{llm['llm_message']}\n\n(상태: {llm['llm_status']})")
+        st.warning(f"- {llm['llm_message']}\n- 상태: {llm['llm_status']}")
         if llm["retryable"] and st.button("AI 브리프 다시 받기", key="details_llm_retry"):
             st.session_state.forecast_cache_key = None
             st.rerun()
@@ -661,16 +808,18 @@ _RAW_LABELS = {
     "collected_at": "수집일",
 }
 
+
 def _raw_column_labels(raw: object) -> dict[str, str]:
     """원본 표의 열 중 알고 있는 관세청 열에만 '표시 이름 (원래 이름)'을 붙인다."""
     return {column: f"{label} ({column})" for column, label in _RAW_LABELS.items() if column in raw.columns}
 
 
 # =============================================================================
-# 실행 순서 (담당: 강민규). 각 구역 담당자는 이 아래를 고치지 않는다
+# 실행 순서 (담당: 강민규). 기능 담당은 자기 구역 호출 한 줄만 더한다 (A → B → E → F → C → D)
 # =============================================================================
 upload = load_upload()
 result = render_forecast(upload)
 render_consensus(result)
+render_reports(result)
 render_exports(upload)
 render_details(upload, result)

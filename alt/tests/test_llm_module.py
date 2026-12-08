@@ -86,7 +86,7 @@ def test_timeout_every_time_stops_after_max_attempts(fake_api):
     assert detail["llm_status"] == "timeout"
     assert detail["retryable"] is True
     assert detail["used_fallback"] is True
-    assert detail["brief"].startswith("2026Q4 예상 매출은")  # 문장 틀로 대체
+    assert detail["brief"].startswith("2026Q4 예상 매출")  # 문장 틀로 대체 (개조식)
     assert fake_api["calls"] == llm_module.CLAUDE_MAX_ATTEMPTS
 
 

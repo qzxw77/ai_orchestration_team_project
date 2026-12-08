@@ -1,7 +1,7 @@
-# 알트(ALT): 기업 매출 분석 종합 서비스
+# 알트(ALT): 수출 기업 매출 분석 종합 서비스
 
-첫 사례는 SK하이닉스입니다. 이천시, 청주시의 메모리 반도체(HS 854232) 월간 수출과 원/달러 환율로 이번 분기 매출을 공시 전에 추정하고, 증권사 컨센서스와 비교합니다.
-투자 권유가 아니며, 숫자는 모두 코드가 계산하고 LLM은 컨콜 가이던스 추출과 설명 문장 작성만 합니다.
+첫 사례는 SK하이닉스입니다. 이천시, 청주시의 메모리 반도체(HS 854232) 월간 수출과 원/달러 환율로 이번 분기 매출을 공시 전에 추정하고, 매출 컨센서스(기능 1)와 증권사 리포트 추정(기능 2)과 비교합니다.
+투자 권유가 아니며, 숫자는 모두 코드가 계산하고 LLM은 컨콜 가이던스 추출과 설명 문장 작성만 합니다. 컨센서스와 리포트 구역은 팀이 올린 CSV를 읽기만 합니다.
 
 ## 실행
 
@@ -37,6 +37,7 @@ python -m pytest
 | `python backend.py --no-refresh` | API를 부르지 않고 `data/`의 자료로만 예측 |
 | `python backend.py --full-refresh --start 2021-01` | 2021-01부터 다시 수집 (평가 기간 2023Q1~2026Q2 전체 사후 검증용) |
 | `python convert_fnguide.py <엑셀 경로>` | FnGuide 컨센서스 엑셀을 `data/consensus.csv`로 변환 (아래 "컨센서스 비교") |
+| `python backend.py --check-reports` | `data/reports.csv` 검사 (커밋 전. 형식 오류면 종료 코드 1, 확인할 점은 경고로 출력) |
 | `python backtest_ratio_rule.py --exports data/exports.csv` | 비율 규칙과 예상 범위 백테스트 |
 
 ## 폴더
@@ -49,7 +50,10 @@ alt/
 ├── backtest_ratio_rule.py 비율 규칙, 예상 범위 백테스트
 ├── hynix_nowcast/        data_loader, preprocess, forecaster, llm_module (서로 import하지 않음)
 ├── prompts/              LLM 지시문 (guidance_extraction.txt, brief_generation.txt)
-├── data/                 actuals.csv, consensus.csv, fx.csv, transcripts/ (exports.csv, forecasts.csv는 각자 생성)
+│                         + report_manual_summary.md (리포트를 reports.csv 행으로 정리하는 AI 프롬프트, 앱은 안 씀)
+├── data/                 actuals.csv, consensus.csv, reports.csv, fx.csv, transcripts/
+│                         (exports.csv, forecasts.csv는 각자 생성)
+├── reports_pdf/          내려받은 리포트 PDF를 모아 두는 곳 (각자 PC, git에 올리지 않음)
 ├── samples/              업로드 테스트용 수출 CSV
 └── tests/                pytest
 ```
@@ -151,8 +155,40 @@ python convert_fnguide.py <엑셀 경로>
 - 요약은 평가 기간 2023Q1~2026Q2(14개 분기)만 세고, "항상 부합"이라고 했을 때의 적중 수와 나란히 보여 줍니다.
 - 평가 기간 전체를 채우려면 `python backend.py --full-refresh --start 2021-01`로 2021년부터 수출, 환율을 수집합니다.
 
+## 증권사 리포트 종합 (Must ③, 기능 2)
+
+### 데이터 준비 (수기 정리)
+
+앱은 리포트를 수집하거나 LLM을 부르지 않고 `data/reports.csv`만 읽습니다. 행은 조원이 만듭니다.
+
+1. 리포트 PDF를 내려받아 `alt/reports_pdf/`에 모읍니다 (네이버 금융 리서치 종목분석 등). 분기마다 증권사별로 실적 발표 전 마지막 리포트만 있으면 됩니다.
+2. AI 채팅에 PDF를 첨부하고 `prompts/report_manual_summary.md`의 프롬프트를 붙여 넣어 CSV 줄과 근거 표를 받습니다.
+3. CSV 줄을 `data/reports.csv` 끝에 붙입니다. 처음엔 `checked_by`가 `확인필요`입니다.
+4. 다른 조원이 근거 표로 PDF의 숫자, 단위, 분기를 대조하고 `checked_by`를 자기 ID로 바꿉니다.
+5. `python backend.py --check-reports`로 검사한 뒤 커밋해 PR을 엽니다. 올라간 파일은 앱이 바로 읽습니다.
+
+| 열 | 규칙 |
+|---|---|
+| quarter | 추정 대상 분기 `YYYYQn`. 어느 분기든 됨 (사이드바에서 그 분기를 고르면 표시) |
+| broker, published_date | 증권사 이름(표기 통일), 발간일 `YYYY-MM-DD`. 같은 세 값(분기, 증권사, 발간일)은 한 줄만 |
+| report_revenue_krw | 대상 분기 매출 추정, 원 단위 숫자 (10억 원 이상) |
+| key_point | 매출 전망 근거 한 줄, 50자 이내 (쉼표 대신 " / ") |
+| source_url | 리포트 원문 링크 (http, https) |
+| recorded_by, checked_by | 정리한 조원, 대조한 조원 (서로 다름, 실명 대신 ID). 대조 전이면 `확인필요` |
+
+원문, 투자의견, 목표주가, 애널리스트 이름 열은 넣지 않습니다(넣으면 파일을 읽지 않음).
+
+### 집계 규칙
+
+- 증권사별 최신 1건만 집계합니다 (한 증권사에 통계가 쏠리지 않게).
+- 발간일 상한은 예측 실행일입니다. 실적이 이미 발표된 분기는 발표 전날까지 발간된 리포트만 씁니다 (발표 뒤 리포트는 실적 해설).
+- 각 리포트를 발간일 이전 최신 컨센서스와 비교합니다 (같은 시점끼리 비교).
+- 점검(경고만, 집계에는 포함): 직전 분기 실적의 0.5~2배 밖, 발간일 컨센서스 ±20% 밖, 증권사 중앙값 ±15% 밖(3건 이상일 때). 단위 착오, 영업이익과 매출 혼동, 다른 분기 값을 찾기 위한 것입니다.
+- `checked_by`가 `확인필요`인 행은 "확인 전"으로 표시합니다.
+
 ## 보안
 
 - API 키는 `.env`에만 두고 커밋하지 않습니다. 형식은 `.env.example`을 봅니다.
-- FnGuide 원본 엑셀은 커밋하지 않습니다.
+- FnGuide 원본 엑셀과 증권사 리포트 PDF는 커밋하지 않습니다 (`.gitignore`: `*.xlsx`, `reports_pdf/`). 리포트는 숫자 1개, 50자 요약, 원문 링크만 남깁니다.
 - 데이터 파일의 `recorded_by`, `checked_by`에는 실명 대신 GitHub ID나 이니셜을 적습니다.
+- AI 정리 단계에서 개인 정보(애널리스트 연락처 등)를 CSV에 옮기지 않습니다. 프롬프트가 금지 항목을 적어 둡니다.

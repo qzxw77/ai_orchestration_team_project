@@ -32,7 +32,7 @@ MOCK_PREFIX = "[MOCK] "
 DEFAULT_MODEL_NAME = "claude-haiku-5-5"
 CLAUDE_MODEL_NAME = (os.getenv("LLM_MODEL") or DEFAULT_MODEL_NAME).strip()
 # JSON 응답(문장 3~5개, 가이던스 키 6개)에 충분한 출력 상한. 비용 상한 역할도 한다
-CLAUDE_MAX_TOKENS = 800
+CLAUDE_MAX_TOKENS = 2000
 CLAUDE_TIMEOUT_SEC = 20.0
 # effort를 낮춰 적응형 사고에 쓰는 토큰을 줄인다. claude-haiku-5-5, claude-sonnet-4-6 모두 "low"를 받는다.
 # thinking, temperature, top_p는 모델마다 허용 여부가 달라 400이 나므로 보내지 않는다
@@ -108,8 +108,8 @@ GUIDANCE_KEYS = ("target_quarter", "dram_bit_growth_pct", "nand_bit_growth_pct",
 
 FORECAST_STATUS_OK = "ok"
 FORECAST_STATUS_INSUFFICIENT = "insufficient_history"
-BRIEF_NO_DATA_MESSAGE = "대상 분기의 수출 자료가 아직 없어 매출을 추정할 수 없습니다."
-BRIEF_INSUFFICIENT_MESSAGE = "비교할 과거 실적이 4개 분기보다 적어 매출을 추정할 수 없습니다."
+BRIEF_NO_DATA_MESSAGE = "대상 분기 수출 자료 없음 → 매출 추정 불가"
+BRIEF_INSUFFICIENT_MESSAGE = "비교할 과거 실적 4개 분기 미만 → 매출 추정 불가"
 FACT_UNAVAILABLE = "확인 불가"
 FACT_KEYS = ("quarter", "estimate", "range", "qoq", "months", "ratio", "export_yoy", "anomaly", "consistency")
 KRW_PER_TRILLION = 1e12
@@ -119,12 +119,14 @@ BRIEF_MAX_SENTENCES = 5
 ALLOWED_EXTRA_NUMBERS = ("3", "4", "12")
 BRIEF_BANNED_PHRASES = ("매수", "매도")
 # LLM 응답이 형식을 어기거나 facts에 없는 숫자를 쓰면 이 문장 틀로 대신한다 (mock도 같은 틀을 쓴다)
+# 개조식(명사형 종결) 항목 3개. 화면은 항목마다 한 줄씩 글머리표로 보여 준다
 BRIEF_TEMPLATES = (
-    "{quarter} 예상 매출은 {estimate}({range})이며, 직전 분기 대비 {qoq} 변화가 예상됩니다.",
-    "{months} 수출 자료에 최근 4개 분기 매출/수출 비율로 정한 적용 비율({ratio})을 곱한 추정입니다.",
-    "최근 월 이천, 청주 메모리 수출은 전년 동월 대비 {export_yoy}(이상치 판정: {anomaly})이며, "
-    "가이던스 비교 결과는 {consistency}입니다.",
+    "{quarter} 예상 매출 {estimate} (범위 {range}) · 직전 분기 대비 {qoq}",
+    "근거: 수출 {months} 반영 × 최근 4개 분기 매출/수출 비율로 정한 적용 비율 {ratio}",
+    "최근 월 이천·청주 메모리 수출 전년 동월 대비 {export_yoy} (이상치 판정 {anomaly}) · 가이던스 비교 {consistency}",
 )
+# 브리프 항목을 잇는 구분자 (화면은 이 구분자로 나눠 글머리표 목록으로 그린다)
+BRIEF_ITEM_SEPARATOR = "\n"
 
 QUARTER_PATTERN = re.compile(r"[0-9]{4}Q[1-4]")
 CODE_FENCE_PATTERN = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
@@ -536,7 +538,7 @@ def extract_guidance(transcript_text: str) -> dict:
 # generate_brief
 # =============================================================================
 def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> dict:
-    """계산 결과와 근거를 개인투자자용 3~5문장 설명으로 바꾸고, LLM 호출 결과(성공, 실패 원인)를 함께 돌려준다.
+    """계산 결과와 근거를 개인투자자용 개조식 3~5항목 요약으로 바꾸고, LLM 호출 결과(성공, 실패 원인)를 함께 돌려준다.
 
     forecast의 status가 "ok"가 아니면 LLM을 부르지 않고 안내 문장 하나를 돌려준다.
     응답이 문장 3~5개의 JSON이 아니면 1번 다시 요청하고, 그래도 아니거나 facts와 ALLOWED_EXTRA_NUMBERS에 없는 숫자가
@@ -550,7 +552,7 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
 
     Returns:
         dict
-            brief (str: 문장을 공백 하나로 이음), llm_status (LLM_STATUS_*), llm_message (str: 화면 안내, 성공이면 ""),
+            brief (str: 개조식 항목을 BRIEF_ITEM_SEPARATOR(줄바꿈)로 이음), llm_status (LLM_STATUS_*), llm_message (str: 화면 안내, 성공이면 ""),
             retryable (bool: 재시도 버튼을 보여 줄지), used_fallback (bool: 문장 틀로 대체했는지),
             usage (dict | None: model, input_tokens, output_tokens. 실제 호출을 안 했으면 None).
 
@@ -571,9 +573,9 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
         logger.warning("LLM 브리프가 facts 밖 숫자나 금지 표현 검사를 통과하지 못해 문장 틀로 대체합니다")
         sentences, llm_status = None, LLM_STATUS_VALIDATION_FAILED
     if sentences is None:
-        fallback = " ".join(template.format(**facts) for template in BRIEF_TEMPLATES)
+        fallback = BRIEF_ITEM_SEPARATOR.join(template.format(**facts) for template in BRIEF_TEMPLATES)
         return _brief_detail(fallback, llm_status, used_fallback=True, usage=usage)
-    return _brief_detail(" ".join(sentences), llm_status, usage=usage)
+    return _brief_detail(BRIEF_ITEM_SEPARATOR.join(sentences), llm_status, usage=usage)
 
 
 def generate_brief(forecast: dict, anomaly: dict, consistency: dict) -> str:

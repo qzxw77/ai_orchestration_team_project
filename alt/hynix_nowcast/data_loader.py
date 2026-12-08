@@ -4,6 +4,7 @@
     fetch_fx_rates          한국은행 ECOS API -> 일별 원/달러 환율
     load_actuals            팀이 DART 공시로 작성한 분기 확정 매출 CSV
     load_consensus          FnGuide 분기 매출 컨센서스 정제본 CSV (컨센서스 비교)
+    load_reports            팀원이 증권사 리포트를 AI로 정리하고 원문과 대조한 CSV (리포트 종합)
     load_fnguide_excel      FnGuide DataGuide 분기 컨센서스 엑셀 원자료 (변환 스크립트 전용)
 
 API 키는 .env에서 읽는다. 키가 든 요청 URL이 오류 메시지나 traceback에 남지 않도록,
@@ -440,15 +441,23 @@ def _to_date(text: str) -> datetime | None:
 
 
 # =============================================================================
-# load_consensus (컨센서스 비교)
+# load_consensus, load_reports (컨센서스 비교, 리포트 종합)
 # =============================================================================
 CONSENSUS_COLUMNS = (
     "quarter", "consensus_date", "consensus_revenue_krw", "source", "source_url", "recorded_by", "checked_by",
 )
 CONSENSUS_KEY_COLUMNS = ("quarter", "consensus_date")
+REPORTS_COLUMNS = (
+    "quarter", "broker", "published_date", "report_revenue_krw", "key_point", "source_url", "recorded_by", "checked_by",
+)
+REPORTS_KEY_COLUMNS = ("quarter", "broker", "published_date")
 # 원 단위로 적어야 한다. 조, 억, 백만 원 단위 숫자를 그대로 적으면(예: 115) 이 값보다 작아 오류로 잡힌다
 REVENUE_MIN_KRW = 1e9
 URL_PREFIXES = ("https://", "http://")
+KEY_POINT_MAX_LEN = 50
+REPORTS_FORBIDDEN_NOTE = "(원문, 투자의견, 목표주가, 애널리스트 이름은 저장하지 않습니다)"
+# reports.csv의 checked_by 자리 표시: 아직 아무도 원문과 대조하지 않은 행 (화면에 '확인 전'으로 표시)
+CHECK_PENDING = "확인필요"
 
 
 def load_consensus(filepath: str) -> pd.DataFrame:
@@ -478,6 +487,38 @@ def load_consensus(filepath: str) -> pd.DataFrame:
         url_required=False,
         key_point_column=None,
         forbidden_note="",
+    )
+
+
+def load_reports(filepath: str) -> pd.DataFrame:
+    """증권사 리포트 요약 CSV(data/reports.csv)를 검증해 reports 표로 읽는다.
+
+    파일은 팀원이 리포트 PDF를 내려받아 AI로 정리하고(prompts/report_manual_summary.md) 원문과 대조해 올린다.
+    분기는 고정하지 않는다: 어느 분기 행이든 같은 규칙으로 검사한다.
+    원문, 투자의견, 목표주가, 애널리스트 이름은 열 자체가 없다. 그런 열을 더하면 허용되지 않은 열로 거부한다.
+    checked_by가 CHECK_PENDING("확인필요")이면 아직 원문과 대조하지 않은 행이다 (읽기는 하고 화면에 표시만 다르게).
+
+    Args:
+        filepath: CSV 경로. 열은 REPORTS_COLUMNS 8개.
+
+    Returns:
+        reports 표: REPORTS_COLUMNS 순서, report_revenue_krw float64. (quarter, broker, published_date) 오름차순.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: "<파일> 인코딩 오류:", "<파일> 필수 열 누락:", "<파일> 허용되지 않은 열: <열> (원문, ...)",
+            "<파일> 형식 오류: ...", "<파일> 중복: ...".
+    """
+    return _load_team_csv(
+        filepath,
+        columns=REPORTS_COLUMNS,
+        key_columns=REPORTS_KEY_COLUMNS,
+        date_column="published_date",
+        revenue_column="report_revenue_krw",
+        required_text=("broker", "key_point", "recorded_by", "checked_by"),
+        url_required=True,
+        key_point_column="key_point",
+        forbidden_note=" " + REPORTS_FORBIDDEN_NOTE,
     )
 
 
