@@ -5,6 +5,8 @@
     aggregate_quarterly exports + fx -> 분기 집계(quarterly)
     map_consensus_quarters FnGuide 일별 FQ1~FQ4 원자료 + actuals -> consensus 표 (분기 매핑)
     select_consensus    consensus 표 -> 대상 분기의 as_of 이전 최신 컨센서스 1건
+    select_reports      reports 표 -> 대상 분기의 증권사별 as_of 이전 최신 리포트 (리포트 종합)
+    summarize_reports   선택된 리포트 -> 건수, 평균, 최저, 최고 (리포트 종합)
 
 파일 입출력과 API 호출은 하지 않는다.
 """
@@ -337,12 +339,14 @@ def _empty_quarterly_table() -> pd.DataFrame:
 
 
 # =============================================================================
-# map_consensus_quarters, select_consensus (컨센서스 비교)
+# map_consensus_quarters, select_consensus, select_reports, summarize_reports (컨센서스 비교, 리포트 종합)
 # =============================================================================
 SELECT_QUARTER_PATTERN = re.compile(r"[0-9]{4}Q[1-4]")
 SELECT_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 CONSENSUS_STATUS_OK = "ok"
 CONSENSUS_STATUS_NONE = "no_consensus"
+REPORTS_STATUS_OK = "ok"
+REPORTS_STATUS_NONE = "no_reports"
 CONSENSUS_TABLE_COLUMNS = (
     "quarter", "consensus_date", "consensus_revenue_krw", "source", "source_url", "recorded_by", "checked_by",
 )
@@ -501,3 +505,58 @@ def select_consensus(consensus_df: pd.DataFrame, target_quarter: str, as_of: str
     if result["consensus_revenue_krw"] is None:
         result["status"] = CONSENSUS_STATUS_NONE
     return result
+
+
+def select_reports(reports_df: pd.DataFrame, target_quarter: str, as_of: str) -> pd.DataFrame:
+    """대상 분기의 as_of 이전(같은 날 포함) 리포트 중 증권사별 최신 1건만 골라 화면 순서로 정렬한다.
+
+    분기는 고정하지 않는다 (reports.csv에 그 분기 행이 있으면 어느 분기든 같은 규칙).
+    실적이 발표된 분기는 backend가 as_of를 '발표 전날'로 낮춰 부른다 (발표 뒤 리포트는 추정이 아니므로).
+
+    Returns:
+        입력과 같은 열의 새 표. published_date 내림차순, 같으면 broker 오름차순, 행 번호 0부터.
+        형식이 틀린 입력이나 해당 리포트가 없으면 0행 (열과 dtype 유지).
+
+    Raises:
+        KeyError: load_reports를 거치지 않아 열이 없는 표.
+    """
+    quarters, dates = reports_df["quarter"], reports_df["published_date"]  # 열이 없으면 KeyError
+    if not _valid_select_inputs(target_quarter, as_of):
+        return reports_df.iloc[0:0].copy()
+    candidates = reports_df.loc[(quarters == target_quarter) & (dates <= as_of)]
+    latest = (
+        candidates.sort_values(["broker", "published_date"], kind="stable")
+        .drop_duplicates("broker", keep="last")  # 한 증권사에 통계가 쏠리지 않게 최신 1건만
+    )
+    ordered = latest.sort_values("broker", kind="stable").sort_values(
+        "published_date", ascending=False, kind="stable"
+    )
+    return ordered.reset_index(drop=True)
+
+
+def summarize_reports(reports_df: pd.DataFrame) -> dict:
+    """선택된 리포트의 매출 추정을 건수, 평균, 최저, 최고로 요약한다.
+
+    Returns:
+        reports summary 6키: status("ok", "no_reports"), count(int), mean_krw, min_krw, max_krw(float|None),
+        latest_date(str|None). 값은 파이썬 기본 타입.
+
+    Raises:
+        KeyError: 열이 없는 표.
+    """
+    revenues = reports_df["report_revenue_krw"]  # 열이 없으면 KeyError
+    dates = reports_df["published_date"]
+    if len(reports_df) == 0:
+        return {
+            "status": REPORTS_STATUS_NONE, "count": 0,
+            "mean_krw": None, "min_krw": None, "max_krw": None, "latest_date": None,
+        }
+    values = [float(value) for value in revenues]
+    return {
+        "status": REPORTS_STATUS_OK,
+        "count": int(len(values)),
+        "mean_krw": float(sum(values) / len(values)),
+        "min_krw": float(min(values)),
+        "max_krw": float(max(values)),
+        "latest_date": str(max(dates)),
+    }

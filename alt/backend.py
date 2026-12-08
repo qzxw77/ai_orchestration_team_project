@@ -1,4 +1,4 @@
-"""알트(ALT) 기업 매출 분석 종합 서비스(첫 사례 SK하이닉스): 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
+"""알트(ALT) 수출 기업 매출 분석 종합 서비스(첫 사례 SK하이닉스): 백엔드 통합 파일 (10주차의 main.py에서 이름만 바꿈).
 
     python backend.py                    수출, 환율을 API로 갱신(이어 받기)한 뒤 자료가 있는 가장 최근 분기를 예측
     python backend.py --check-api        요청 2번으로 키와 응답 형식만 확인 (저장 안 함)
@@ -6,6 +6,7 @@
     python backend.py --no-refresh       API를 부르지 않고 data/에 저장된 자료로만 예측
     python backend.py --full-refresh     저장된 자료와 상관없이 처음부터 다시 수집
     python backend.py --full-refresh --start 2021-01   2021-01부터 다시 수집 (검증 기간 2023Q1~ 전체 사후 검증용)
+    python backend.py --check-reports    data/reports.csv 검사 (커밋 전. 형식 오류면 종료 코드 1, 확인할 점은 경고로 출력)
 
 필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY, data/actuals.csv. 실제 LLM은 USE_MOCK=false와 ANTHROPIC_API_KEY가 있어야 쓴다 (기본은 mock).
 아래 단계 함수는 화면에 출력하지 않고 결과만 돌려주므로 Streamlit app.py가 `import backend`로 그대로 불러 쓴다.
@@ -14,6 +15,8 @@
     quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
     run_consensus, quarter_track_table, track_summary, consensus_window, consensus_window_history,
     consensus_timeline_table, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
+    run_reports, reports_checks, export_conversion, export_text, reports_display_table, revenue_comparison_table,
+    reports_highlights, check_reports (리포트 종합: 팀이 정리해 올린 data/reports.csv 읽기만 함)
 계산과 CSV는 원, 달러 단위 숫자 그대로 두고, 단위 변환과 자릿수 표시는 표시용 표와 출력에서만 한다.
 """
 
@@ -21,6 +24,7 @@ import argparse
 import hashlib
 import logging
 import os
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -29,9 +33,9 @@ import pandas as pd
 from hynix_nowcast import data_loader, forecaster, llm_module, preprocess
 
 DEFAULT_DATA_DIR = Path(os.getenv("ALT_DATA_DIR") or Path(__file__).resolve().parent / "data")
-# actuals.csv가 2024Q1부터라 그 전 수출, 환율은 계산에 쓰이지 않는다. 더 앞 분기를 볼 때만 앞당긴다
-COLLECT_START_YM = "2024-01"
-COLLECT_START_DATE = "2024-01-01"
+# actuals.csv가 2021Q1부터라 그 전 수출, 환율은 계산에 쓰이지 않는다. 더 앞 분기를 볼 때만 앞당긴다
+COLLECT_START_YM = "2021-01"
+COLLECT_START_DATE = "2021-01-01"
 # 저장된 자료가 있으면 마지막 달의 몇 개월 전부터 다시 받는다 (관세청이 매월 15일경 전월까지 자료를 정정함)
 REFRESH_OVERLAP_MONTHS = 3
 DEFAULT_ANOMALY_THRESHOLD = 2.0
@@ -992,13 +996,408 @@ def _range_text(lower: object, upper: object) -> str:
 
 
 # =============================================================================
+# 리포트 종합 (F구역): 팀원이 리포트를 AI로 정리하고 원문과 대조해 올린 data/reports.csv를 읽기만 한다
+# =============================================================================
+REPORT_CHECKED = "팀 확인"
+REPORT_UNCHECKED = "확인 전"
+
+
+def run_reports(
+    target_quarter: str, as_of: str, data_dir: Path = DEFAULT_DATA_DIR, forecast_result: dict | None = None
+) -> dict:
+    """[리포트 종합] data/reports.csv에서 대상 분기의 증권사별 최신 추정을 골라 건수, 평균, 최저~최고로 요약한다.
+
+    분기는 고정하지 않는다: reports.csv에 그 분기 행이 있으면 어느 분기든 같은 흐름으로 처리한다.
+    forecast_result(run_forecast 결과)를 주면
+      - 대상 분기 실적이 이미 발표됐을 때(actuals) 발표 전날까지 발간된 리포트만 쓴다 (발표 뒤 리포트는 추정이 아님).
+      - 알트가 쓴 '매출 ÷ 분기 수출' 환산 계수로 평균 추정을 '그 매출에 필요한 분기 수출(억 달러)'로 바꿔 export에 담는다.
+
+    Returns:
+        dict
+            quarter, as_of (str), cutoff (str: 실제로 쓴 발간일 상한), announced_date (str|None: 대상 분기 실적 발표일)
+            summary (dict: summarize_reports 결과), table (DataFrame: select_reports 결과)
+            facts (dict[str, str] 5개: quarter, count, mean, range, latest_date. 없으면 count "0건", 나머지 "-")
+            export (dict: export_conversion 결과에 mean_export_usd를 채움)
+            unchecked (int: table 중 checked_by가 "확인필요"인 행 수)
+            excluded_after_announcement (int: 실적 발표 뒤 발간이라 뺀 그 분기 리포트 행 수)
+
+    Raises:
+        FileNotFoundError: data/reports.csv가 없을 때.
+        ValueError: load_reports 메시지 그대로.
+    """
+    reports = data_loader.load_reports(str(_paths(data_dir)["reports"]))
+    view = _select_report_view(reports, target_quarter, as_of, forecast_result)
+    export = export_conversion(forecast_result)
+    if export["available"] and view["summary"]["mean_krw"] is not None:
+        export["mean_export_usd"] = float(view["summary"]["mean_krw"] / export["krw_per_export_usd"])
+    view["export"] = export
+    return view
+
+
+def export_conversion(forecast_result: dict | None) -> dict:
+    """알트 추정에 쓴 '분기 수출 1달러당 매출(원)'을 구한다. 매출 추정을 수출 기준으로 바꿔 비교할 때 쓴다.
+
+    계수 = 알트 예상 매출 ÷ 알트 분기 수출 추정 (= 적용 비율 x 대상 분기 평균 환율).
+    분기 수출 추정은 estimate_revenue와 같이 반영된 달의 합계 x 3 / 반영 개월 수다.
+
+    Returns:
+        dict: available(bool), alt_quarter_export_usd(float|None), krw_per_export_usd(float|None),
+        months_available(int), mean_export_usd(None, run_reports가 채움). 예측이 없거나 ok가 아니면 available False.
+    """
+    empty = {
+        "available": False, "alt_quarter_export_usd": None, "krw_per_export_usd": None,
+        "months_available": 0, "mean_export_usd": None,
+    }
+    if not isinstance(forecast_result, dict) or forecast_result.get("status") != forecaster.FORECAST_STATUS_OK:
+        return empty
+    forecast = forecast_result.get("forecast") or {}
+    quarterly = forecast_result.get("quarterly")
+    estimate, months = forecast.get("estimate_krw"), forecast.get("months_available")
+    if quarterly is None or not isinstance(estimate, (int, float)) or not isinstance(months, int) or months <= 0:
+        return empty
+    row = quarterly.loc[quarterly["quarter"] == forecast.get("quarter")]
+    if len(row) == 0 or pd.isna(row["export_usd"].iloc[0]) or float(row["export_usd"].iloc[0]) <= 0:
+        return empty
+    quarter_export = float(row["export_usd"].iloc[0]) * forecaster.MONTHS_PER_QUARTER / months
+    return {
+        "available": True,
+        "alt_quarter_export_usd": quarter_export,
+        "krw_per_export_usd": float(estimate / quarter_export),
+        "months_available": months,
+        "mean_export_usd": None,
+    }
+
+
+def reports_checks(reports_view: dict, consensus_view: dict | None, forecast_result: dict | None) -> list[list[str]]:
+    """선택된 리포트마다 확인할 점(forecaster.check_report_estimates)을 구한다 (화면 '점검' 열).
+
+    직전 분기 실적은 forecast_result["actuals"], 발간일 컨센서스는 consensus_view["history"]의 발간일 이전 최신 값.
+    둘 중 없는 것은 그 비교만 건너뛴다. 경고일 뿐 집계와 판정은 바꾸지 않는다.
+
+    Returns:
+        reports_view["table"] 행 순서의 목록. 원소는 확인할 점 문자열 목록 (없으면 빈 목록).
+    """
+    table = reports_view["table"]
+    actuals = forecast_result.get("actuals") if isinstance(forecast_result, dict) else None
+    quarter = reports_view.get("quarter")
+    previous = _actual_record(actuals, _previous_quarter(quarter)) if isinstance(quarter, str) else None
+    history = consensus_view.get("history") if isinstance(consensus_view, dict) else None
+    matched = None
+    if history is not None:
+        matched = [_consensus_as_of(history, str(when)) for when in table["published_date"]]
+    return forecaster.check_report_estimates(
+        list(table["report_revenue_krw"]), previous["revenue_krw"] if previous else None, matched
+    )
+
+
+def reports_display_table(
+    table: pd.DataFrame,
+    krw_per_export_usd: float | None = None,
+    consensus_history: pd.DataFrame | None = None,
+    checks: list[list[str]] | None = None,
+) -> pd.DataFrame:
+    """선택된 리포트 표를 화면용 문자열 표로 바꾼다 (원문은 URL 문자열 그대로, 화면이 링크로 보여 준다).
+
+    Args:
+        table: select_reports 결과.
+        krw_per_export_usd: export_conversion의 계수. 주면 '수출 환산(억 달러)' 열을 더한다.
+        consensus_history: run_consensus 결과의 history. 주면 '발간일 컨센서스', '컨센 대비' 열을 더한다
+            (리포트 발간일 이전 최신 컨센서스와 비교: 같은 시점끼리 비교).
+        checks: reports_checks 결과. 확인할 점이 하나라도 있으면 '점검' 열을 더한다.
+
+    Returns:
+        열이 증권사, 발간일, 매출 추정(조 원), [발간일 컨센서스(조 원), 컨센 대비], [수출 환산(억 달러)], [점검],
+        핵심 포인트, 원문, [확인]인 새 DataFrame. '확인'은 원문 대조 전 행(checked_by "확인필요")이 있을 때만 더한다.
+    """
+    columns = {
+        "증권사": table["broker"].astype(str),
+        "발간일": table["published_date"].astype(str),
+        "매출 추정(조 원)": table["report_revenue_krw"].map(lambda value: _number_text(value / KRW_PER_TRILLION, 1)),
+    }
+    if consensus_history is not None:
+        matched = [
+            _consensus_as_of(consensus_history, when) for when in table["published_date"].astype(str)
+        ]
+        columns["발간일 컨센서스(조 원)"] = [
+            _number_text(value / KRW_PER_TRILLION, 1) if value is not None else "-" for value in matched
+        ]
+        columns["컨센 대비"] = [
+            _pct_text((revenue / value - 1) * 100) if value else "-"
+            for revenue, value in zip(table["report_revenue_krw"], matched)
+        ]
+    if isinstance(krw_per_export_usd, (int, float)) and krw_per_export_usd > 0:
+        columns["수출 환산(억 달러)"] = table["report_revenue_krw"].map(
+            lambda value: _number_text(value / krw_per_export_usd / USD_PER_100M, 1)
+        )
+    if checks is not None and any(checks):
+        columns["점검"] = [", ".join(items) if items else "-" for items in checks]
+    columns["핵심 포인트"] = table["key_point"].astype(str)
+    columns["원문"] = table["source_url"].astype(str)
+    pending = table["checked_by"].astype(str) == data_loader.CHECK_PENDING
+    if pending.any():  # 원문 대조 전 행이 있을 때만 '확인' 열을 더한다
+        columns["확인"] = pending.map({True: REPORT_UNCHECKED, False: REPORT_CHECKED})
+    return pd.DataFrame(columns)
+
+
+def revenue_comparison_table(
+    reports_view: dict | None, consensus_view: dict | None, forecast_result: dict | None
+) -> pd.DataFrame:
+    """증권사 추정, 컨센서스, 알트 추정을 한 표로 모은다 (화면 비교 차트용, 계산과 저장에 쓰지 않는다).
+
+    Returns:
+        열이 kind("증권사", "컨센서스", "알트 추정"), name, revenue_trillion(float), export_100m_usd(float, 없으면 NaN),
+        date(str)인 새 DataFrame. 매출 오름차순.
+    """
+    export = export_conversion(forecast_result)
+    factor = export["krw_per_export_usd"]
+    rows: list[dict] = []
+
+    def add(kind: str, name: str, revenue: object, when: str) -> None:
+        if isinstance(revenue, bool) or not isinstance(revenue, (int, float)) or pd.isna(revenue):
+            return
+        rows.append(
+            {
+                "kind": kind,
+                "name": name,
+                "revenue_trillion": float(revenue) / KRW_PER_TRILLION,
+                "export_100m_usd": float(revenue) / factor / USD_PER_100M if factor else float("nan"),
+                "date": when,
+            }
+        )
+
+    if reports_view is not None:
+        for record in reports_view["table"].to_dict("records"):
+            add("증권사", str(record["broker"]), record["report_revenue_krw"], str(record["published_date"]))
+    if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
+        consensus = consensus_view["consensus"]
+        add("컨센서스", "매출 컨센서스", consensus["consensus_revenue_krw"], consensus["consensus_date"])
+    if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
+        add("알트 추정", "알트 추정", forecast_result["forecast"]["estimate_krw"], forecast_result.get("as_of", ""))
+    table = pd.DataFrame(rows, columns=["kind", "name", "revenue_trillion", "export_100m_usd", "date"])
+    return table.sort_values("revenue_trillion", kind="stable").reset_index(drop=True)
+
+
+def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast_result: dict | None) -> list[str]:
+    """리포트 비교의 핵심을 개조식 항목으로 정리한다 (화면 표시용 문자열, 숫자는 표시 도우미로만 만든다).
+
+    순서: 증권사 요약, 증권사 간 차이, 발간일 컨센서스 대비, 리포트 평균 vs 컨센서스, 알트 vs 리포트,
+    [실적 발표된 분기: 리포트 평균 오차], [숫자 점검이 필요한 리포트], [원문 대조 전 리포트 수].
+    자료가 없는 항목은 건너뛴다.
+
+    Returns:
+        항목 문자열 목록 (최대 8개). 리포트가 없으면 빈 목록.
+    """
+    table, summary = reports_view["table"], reports_view["summary"]
+    if summary["status"] != "ok":
+        return []
+    records = table.to_dict("records")
+    high = max(records, key=lambda record: record["report_revenue_krw"])
+    low = min(records, key=lambda record: record["report_revenue_krw"])
+    items = [
+        f"증권사 {summary['count']}곳 평균 {_krw_text(summary['mean_krw'])}, "
+        f"최고 {high['broker']} {_krw_text(high['report_revenue_krw'])}, 최저 {low['broker']} {_krw_text(low['report_revenue_krw'])}"
+    ]
+    spread = (summary["max_krw"] - summary["min_krw"]) / summary["mean_krw"] * 100
+    items.append(f"증권사 간 추정 차이(최고-최저) 평균 대비 {spread:.1f}%p")
+    if consensus_view is not None and len(consensus_view["history"]) > 0:
+        matched = [
+            (record["report_revenue_krw"], _consensus_as_of(consensus_view["history"], record["published_date"]))
+            for record in records
+        ]
+        compared = [(revenue, value) for revenue, value in matched if value]
+        if compared:
+            above = sum(1 for revenue, value in compared if revenue > value)
+            mean_gap = sum((revenue / value - 1) * 100 for revenue, value in compared) / len(compared)
+            items.append(
+                f"발간일 컨센서스 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
+                f"→ 증권사 최신 추정이 컨센서스보다 {'높은 쪽' if mean_gap > 0 else '낮은 쪽'}"
+            )
+    if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
+        consensus = consensus_view["consensus"]
+        gap = (summary["mean_krw"] / consensus["consensus_revenue_krw"] - 1) * 100
+        direction = "높음" if gap > 0 else "낮음" if gap < 0 else "같음"
+        note = (
+            " (컨센서스 기준일이 최신 리포트보다 이전 → 컨센서스 자료 갱신 확인 필요)"
+            if consensus["consensus_date"] < summary["latest_date"] else ""
+        )
+        items.append(
+            f"리포트 평균 vs 컨센서스({consensus['consensus_date']}, {_krw_text(consensus['consensus_revenue_krw'])}): "
+            f"{_pct_text(gap)} → 리포트가 {direction}{note}"
+        )
+    if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
+        estimate = forecast_result["forecast"]["estimate_krw"]
+        gap = (estimate / summary["mean_krw"] - 1) * 100
+        inside = summary["min_krw"] <= estimate <= summary["max_krw"]
+        items.append(
+            f"알트 추정 {_krw_text(estimate)}, 리포트 평균 대비 {_pct_text(gap)}, "
+            f"리포트 범위 {'안' if inside else '밖'}"
+        )
+    actual = _actual_record(
+        forecast_result.get("actuals") if isinstance(forecast_result, dict) else None, reports_view.get("quarter")
+    )
+    if actual is not None:
+        error = (summary["mean_krw"] / actual["revenue_krw"] - 1) * 100
+        items.append(
+            f"실적 {_krw_text(actual['revenue_krw'])} 대비 리포트 평균 오차 {_pct_text(error)} "
+            f"(실적 발표 전날 {reports_view.get('cutoff', '-')}까지 발간된 리포트 기준)"
+        )
+    flagged = [
+        str(record["broker"])
+        for record, found in zip(records, reports_checks(reports_view, consensus_view, forecast_result))
+        if found
+    ]
+    if flagged:
+        items.append(f"숫자 점검 필요 {len(flagged)}건: {', '.join(flagged)} (표의 '점검' 열, 원문에서 단위와 분기 확인)")
+    unchecked = reports_view.get("unchecked", 0)
+    if unchecked:
+        items.append(f"원문 대조 전 리포트 {unchecked}건 포함 (checked_by {data_loader.CHECK_PENDING})")
+    return items
+
+
+def check_reports(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> dict:
+    """data/reports.csv를 커밋 전에 검사한다 (python backend.py --check-reports).
+
+    1) load_reports 형식 검사. 실패하면 ok False, error에 메시지 (앱도 같은 이유로 리포트 구역을 못 그림).
+    2) 분기마다 앱과 같은 규칙으로 증권사별 최신 리포트를 고르고 확인할 점(reports_checks와 같은 기준)을 모은다.
+       직전 분기 실적은 actuals.csv, 발간일 컨센서스는 consensus.csv. 파일이 없거나 잘못되면 그 비교만 건너뛴다.
+    3) 파일 전체의 확인할 점: 오늘보다 뒤 발간일, 띄어쓰기나 대소문자만 다른 증권사 이름, 실적 발표 뒤 발간 행.
+
+    Returns:
+        dict: ok(bool), error(str|None), rows(int), unchecked(int: checked_by "확인필요" 행 수),
+        quarters(list[dict]: quarter, reports(int: 집계에 쓰는 증권사 수), mean, range, latest_date, cutoff,
+        warnings(list[str])), warnings(list[str]: 파일 전체 확인할 점, 읽지 못한 참고 파일 포함).
+    """
+    today_text = (today or date.today()).isoformat()
+    result = {"ok": False, "error": None, "rows": 0, "unchecked": 0, "quarters": [], "warnings": []}
+    try:
+        reports = data_loader.load_reports(str(_paths(data_dir)["reports"]))
+    except FileNotFoundError:
+        result["error"] = "reports.csv 없음 (data 폴더에 열 이름 줄만 있는 파일이라도 둬야 함)"
+        return result
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+    result.update(ok=True, rows=int(len(reports)))
+    result["unchecked"] = int((reports["checked_by"] == data_loader.CHECK_PENDING).sum())
+    try:
+        actuals = data_loader.load_actuals(str(_paths(data_dir)["actuals"]))
+    except (FileNotFoundError, ValueError) as exc:
+        actuals = None
+        result["warnings"].append(f"actuals.csv를 읽지 못해 직전 분기 실적 비교와 발표일 기준을 건너뜀 ({exc})")
+    try:
+        consensus = _read_consensus(data_dir)
+    except (FileNotFoundError, ValueError) as exc:
+        consensus = None
+        result["warnings"].append(f"consensus.csv를 읽지 못해 발간일 컨센서스 비교를 건너뜀 ({exc})")
+
+    future = reports.loc[reports["published_date"] > today_text]
+    for record in future.to_dict("records"):
+        result["warnings"].append(f"{record['quarter']} {record['broker']} 발간일 {record['published_date']}이 오늘 뒤")
+    names: dict[str, set[str]] = {}
+    for broker in reports["broker"]:
+        names.setdefault("".join(str(broker).split()).casefold(), set()).add(str(broker))
+    for variants in names.values():
+        if len(variants) > 1:
+            listed = ", ".join(sorted(variants))
+            result["warnings"].append(f"증권사 이름 표기가 다름: {listed} → 하나로 통일 (증권사별 최신 1건이 나뉘어 집계됨)")
+
+    for quarter in sorted(reports["quarter"].unique()):
+        forecast_like = {"actuals": actuals} if actuals is not None else None
+        view_reports = _select_report_view(reports, quarter, today_text, forecast_like)
+        history = consensus.loc[consensus["quarter"] == quarter] if consensus is not None else None
+        view_consensus = {"history": history} if history is not None else None
+        warnings: list[str] = []
+        if view_reports["excluded_after_announcement"]:
+            warnings.append(
+                f"실적 발표({view_reports['announced_date']}) 뒤 발간 {view_reports['excluded_after_announcement']}건은 "
+                "집계에서 빠짐 (추정이 아닌 실적 해설)"
+            )
+        checks = reports_checks(view_reports, view_consensus, forecast_like)
+        for record, items in zip(view_reports["table"].to_dict("records"), checks):
+            if items:
+                warnings.append(f"{record['broker']} {record['published_date']}: {', '.join(items)}")
+        result["quarters"].append({
+            "quarter": quarter,
+            "reports": view_reports["summary"]["count"],
+            "mean": view_reports["facts"]["mean"],
+            "range": view_reports["facts"]["range"],
+            "latest_date": view_reports["facts"]["latest_date"],
+            "cutoff": view_reports["cutoff"],
+            "warnings": warnings,
+        })
+    return result
+
+
+def _select_report_view(
+    reports: pd.DataFrame, target_quarter: str, as_of: str, forecast_result: dict | None = None
+) -> dict:
+    """읽은 reports 표에서 대상 분기 리포트를 고르고 요약한다 (run_reports, check_reports 공용).
+
+    실적이 발표된 분기(actuals에 announced_date)는 발간일 상한을 '발표 전날'로 낮춘다.
+
+    Returns:
+        run_reports와 같은 키의 dict (export는 계산 전이라 available False).
+    """
+    actuals = forecast_result.get("actuals") if isinstance(forecast_result, dict) else None
+    announced = _announced_date(actuals, target_quarter)
+    cutoff, excluded = str(as_of), 0
+    if announced is not None and _shift_date(announced, -1) < cutoff:
+        cutoff = _shift_date(announced, -1)
+        same = reports.loc[reports["quarter"] == target_quarter, "published_date"]
+        excluded = int(((same > cutoff) & (same <= str(as_of))).sum())
+    table = preprocess.select_reports(reports, target_quarter, cutoff)
+    summary = preprocess.summarize_reports(table)
+    return {
+        "quarter": target_quarter,
+        "as_of": as_of,
+        "cutoff": cutoff,
+        "announced_date": announced,
+        "summary": summary,
+        "facts": {
+            "quarter": target_quarter,
+            "count": f"{summary['count']}건",
+            "mean": _krw_text(summary["mean_krw"]),
+            "range": _range_text(summary["min_krw"], summary["max_krw"]),
+            "latest_date": summary["latest_date"] or "-",
+        },
+        "table": table,
+        "export": export_conversion(None),
+        "unchecked": int((table["checked_by"].astype(str) == data_loader.CHECK_PENDING).sum()),
+        "excluded_after_announcement": excluded,
+    }
+
+
+def export_text(value_usd: object) -> str:
+    """달러 금액을 억 달러로 표시한다 (화면 표시용).
+
+    Returns:
+        "1,234.5억 달러" 또는 값이 없으면 "-".
+    """
+    if isinstance(value_usd, bool) or not isinstance(value_usd, (int, float)) or pd.isna(value_usd):
+        return "-"
+    return f"{value_usd / USD_PER_100M:,.1f}억 달러"
+
+
+def _consensus_as_of(history: pd.DataFrame, when: str) -> float | None:
+    """컨센서스 기록에서 when 이전(같은 날 포함) 최신 컨센서스 금액을 찾는다.
+
+    Returns:
+        원 단위 float. 그 전 기록이 없으면 None.
+    """
+    rows = history.loc[history["consensus_date"].astype(str) <= str(when)]
+    if len(rows) == 0:
+        return None
+    return float(rows.sort_values("consensus_date", kind="stable")["consensus_revenue_krw"].iloc[-1])
+
+
+# =============================================================================
 # 내부 도우미: 파일
 # =============================================================================
 def _paths(data_dir: Path) -> dict[str, Path]:
     """data 폴더 안의 고정 경로를 모은다.
 
     Returns:
-        {"exports", "fx", "actuals", "forecasts", "transcripts", "raw_exports", "consensus"} -> Path.
+        {"exports", "fx", "actuals", "forecasts", "transcripts", "raw_exports", "consensus", "reports"} -> Path.
     """
     data_dir = Path(data_dir)
     return {
@@ -1009,6 +1408,7 @@ def _paths(data_dir: Path) -> dict[str, Path]:
         "transcripts": data_dir / "transcripts",
         "raw_exports": data_dir / "raw_exports_last.csv",
         "consensus": data_dir / "consensus.csv",
+        "reports": data_dir / "reports.csv",
     }
 
 
@@ -1331,6 +1731,31 @@ def _print_report(result: dict) -> None:
     print(f"[고지] {DISCLAIMER}")
 
 
+def _print_reports_check(checked: dict) -> None:
+    """check_reports 결과를 출력한다.
+
+    Returns:
+        None.
+    """
+    print("[리포트 파일 검사] data/reports.csv")
+    if not checked["ok"]:
+        print(f"  오류: {checked['error']}")
+        print("  → 고친 뒤 다시 검사 (앱도 이 파일을 읽지 못해 리포트 구역에 같은 오류를 보여 줌)")
+        return
+    print(f"  형식 통과: {checked['rows']}행, 원문 대조 전(checked_by {data_loader.CHECK_PENDING}) {checked['unchecked']}행")
+    for item in checked["quarters"]:
+        print(
+            f"  {item['quarter']}: 증권사 {item['reports']}곳 (발간일 {item['cutoff']}까지), 평균 {item['mean']}, "
+            f"범위 {item['range']}, 최신 {item['latest_date']}"
+        )
+        for warning in item["warnings"]:
+            print(f"    확인: {warning}")
+    for warning in checked["warnings"]:
+        print(f"  확인: {warning}")
+    if not checked["warnings"] and not any(item["warnings"] for item in checked["quarters"]):
+        print("  확인할 점 없음")
+
+
 def main() -> None:
     """CLI 진입점: (선택) 데이터 갱신 -> 예측 실행 -> 결과 출력.
 
@@ -1339,12 +1764,15 @@ def main() -> None:
     Returns:
         None.
     """
-    parser = argparse.ArgumentParser(description="알트(ALT) 기업 매출 분석 종합 서비스 (첫 사례 SK하이닉스)")
+    parser = argparse.ArgumentParser(description="알트(ALT) 수출 기업 매출 분석 종합 서비스 (첫 사례 SK하이닉스)")
     parser.add_argument("--quarter", help="대상 분기 YYYYQn (생략하면 자료가 있는 가장 최근 분기)")
     parser.add_argument("--no-refresh", action="store_true", help="API를 부르지 않고 저장된 자료로만 예측")
     parser.add_argument("--full-refresh", action="store_true", help="저장된 자료와 상관없이 처음부터 다시 수집")
     parser.add_argument("--start", metavar="YYYY-MM", help="수집 시작 달 (--full-refresh와 함께. 예: 2021-01)")
     parser.add_argument("--check-api", action="store_true", help="요청 2번으로 키와 응답 형식만 확인 (저장 안 함)")
+    parser.add_argument(
+        "--check-reports", action="store_true", help="data/reports.csv 검사 (커밋 전, 형식 오류면 종료 코드 1)"
+    )
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="data 폴더 경로")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="  [%(levelname)s] %(message)s")
@@ -1354,6 +1782,10 @@ def main() -> None:
     if args.check_api:
         _print_check(check_api())
         return
+    if args.check_reports:
+        checked = check_reports(args.data_dir)
+        _print_reports_check(checked)
+        sys.exit(0 if checked["ok"] else 1)
     try:
         if not args.no_refresh:
             _print_refresh(refresh_data(args.data_dir, full=args.full_refresh, start_ym=args.start))
