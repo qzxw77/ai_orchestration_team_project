@@ -40,22 +40,45 @@
 | 증권사 | 발간일 | 추정(십억원) | 원 단위 | 실적 대비 | 쪽 | 원문 표 근거 | 원문 |
 |---|---|---|---|---|---|---|---|
 | 삼성증권 | 2026-07-30 | 102,778 | 102778000000000 | -1.8% | p4 | (십억원) 분기 표 3Q26E 열 | 매출액 102,778 | [PDF](https://www.samsungpop.com/common.do?cmd=down&contentType=application%2Fpdf&inlineYn=Y&saveKey=research.pdf&fileName=2010%2F2026072908131231K_02_04.pdf) |
-| 유진투자증권 | 2026-07-31 | 100,696 | 100696000000000 | -3.7% | p2 | 실적 추이 및 전망(십억원) 3Q26E 열 | 매출액 100,696 | [PDF](https://stock.pstatic.net/stock-research/company/63/20260731_company_823288000.pdf) |
+| DS투자증권 | 2026-07-30 | 98,373 | 98373000000000 | -6.0% | p2 | Key Assumptions 3Q26E 열 | 매출액(십억원) 98,373 | [PDF](https://stock.pstatic.net/stock-research/company/66/20260730_company_569900000.pdf) |
+| 교보증권 | 2026-07-30 | 97,278.1 | 97278100000000 | -7.0% | p2 | (단위 십억원) 3Q26F 열 | 매출액 97,278.1 | [PDF](https://stock.pstatic.net/stock-research/company/62/20260730_company_806984000.pdf) |
+| 키움증권 | 2026-07-30 | 98,907 | 98907000000000 | -5.5% | p2 | 실적 표 3Q26E 열 | 매출액 98,907 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/39/20260730_company_366188000.pdf) |
+| 한화투자증권 | 2026-07-30 | 97,996 | 97996000000000 | -6.3% | p5 | 분기 실적 표 3Q26E 열 | 매출액 97,996 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/64/20260730_company_386354000.pdf) |
+| 대신증권 | 2026-09-28 | 93,584 | 93584000000000 | -10.5% | p2 | 분기 표 3Q26E 열 | 매출액 93,584 | [PDF](https://stock.pstatic.net/stock-research/company/15/20260928_company_197487000.pdf) |
+| 신한투자증권 | 2026-09-30 | 95,451 | 95451000000000 | -8.8% | p2 | (십억원 %) 분기 표 3Q26F 열 | 매출액 95,451 | [PDF](https://stock.pstatic.net/stock-research/company/21/20260930_company_263799000.pdf) |
+| IBK투자증권 | 2026-10-07 | 95,808 | 95808000000000 | -8.4% | p2 | 분기 표 3QE 열 | 합계 95,808 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/40/20261007_company_81333000.pdf) |
+| 유진투자증권 | 2026-10-08 | 97,829 | 97829000000000 | -6.5% | p2 | (십억원) 3Q26E 열 | 매출액 97,829 | [PDF](https://stock.pstatic.net/stock-research/company/63/20261008_company_839508000.pdf) |
 | 메리츠증권 | 2026-10-12 | 99,905 | 99905000000000 | -4.5% | p3 | (십억원) 분기 표 3Q26E 열 | 매출액 99,905 | [PDF](https://file.alphasquare.co.kr/media/pdfs/company-report/20261011192127697K_02.pdf) |
+| SK증권 | 2026-10-12 | 99,701 | 99701000000000 | -4.7% | p2 | 분기 표 3Q26E 열 | 매출액 99,701 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/64/20261012_company_158793000.pdf) |
+| 하나증권 | 2026-10-13 | 99,184 | 99184000000000 | -5.2% | p2 | 도표 1 3Q26F 열 | 합계 99,184 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/57/20261013_company_554832000.pdf) |
 
 ## 2026Q4 (실적 미발표, 발간 2026-10-28 이후)
 
 | 증권사 | 발간일 | 추정(십억원) | 원 단위 | 실적 대비 | 쪽 | 원문 표 근거 | 원문 |
 |---|---|---|---|---|---|---|---|
 | 키움증권 | 2026-10-29 | 134,278 | 134278000000000 | - | p2 | 실적 표 4Q26E 열 | 매출액 134,278 (십억원) | [PDF](https://bbn.kiwoom.com/rfSN3773) |
+| 하나증권 | 2026-10-29 | 127,548 | 127548000000000 | - | p2 | 도표 1 4Q26F 열 | 합계 127,548 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/57/20261029_company_669372000.pdf) |
+| 교보증권 | 2026-10-29 | 126,200 | 126200000000000 | - | p2 | (단위 십억원) 4Q26F 열 | 매출액 126,200.0 | [PDF](https://stock.pstatic.net/stock-research/company/62/20261029_company_606178000.pdf) |
+| 유안타증권 | 2026-10-29 | 147,092 | 147092000000000 | - | p2 | 분기 표 4Q26F 열 | Sales Total 147,092 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/18/20261029_company_286073000.pdf) |
+| SK증권 | 2026-10-29 | 127,601 | 127601000000000 | - | p2 | 분기 표 4Q26E 열 | 매출액 127,601 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/64/20261029_company_655779000.pdf) |
+| 대신증권 | 2026-10-29 | 125,432 | 125432000000000 | - | p2 | 분기 표 4Q26E 열 | 매출액 125,432 | [PDF](https://stock.pstatic.net/stock-research/company/15/20261029_company_746763000.pdf) |
+| DS투자증권 | 2026-10-29 | 128,298 | 128298000000000 | - | p2 | Key Assumptions 4Q26E 열 | 매출액(십억원) 128,298 | [PDF](https://stock.pstatic.net/stock-research/company/66/20261029_company_583418000.pdf) |
+| 신한투자증권 | 2026-10-29 | 126,102 | 126102000000000 | - | p3 | (십억원 %) 분기 표 4Q26F 열 | 매출액 126,102 | [PDF](https://stock.pstatic.net/stock-research/company/21/20261029_company_572400000.pdf) |
+| IBK투자증권 | 2026-10-29 | 135,375 | 135375000000000 | - | p2 | 분기 표 4QE 열 | 합계 135,375 (십억원) | [PDF](https://stock.pstatic.net/stock-research/company/40/20261029_company_340660000.pdf) |
+| 유진투자증권 | 2026-10-29 | 126,235 | 126235000000000 | - | p2 | (십억원) 4Q26E 열 | 매출 행 126,235 | [PDF](https://stock.pstatic.net/stock-research/company/63/20261029_company_469011000.pdf) |
+| iM증권 | 2026-11-04 | 127,860 | 127860000000000 | - | p5 | (십억원) 4Q26E 열 | 매출 127,860 | [PDF](https://stock.pstatic.net/stock-research/company/61/20261104_company_276101000.pdf) |
 
 - 기존 4Q26 행 중 뉴스 기사 출처 4건(다올 2026-10-29 한국경제, 한국투자 2026-11-03 한국경제, DS 2026-11-10 한국경제, LS 2026-11-16 파이낸셜뉴스)은 원문 PDF가 아니라 삭제
 - 키움 행은 기사 인용값(134.3조)을 원문 표 값(134,278십억원)으로 교체
-- 위 4개 증권사 원문 PDF를 네이버 금융 리서치에서 받아 reports_pdf/2026Q4에 넣으면 같은 방식으로 다시 추가
+- 12-08 네이버 금융 리서치(종목 SK하이닉스)에서 원문 PDF 10건 추가 수집 → 4분기 11개 증권사
+- 다올, 한국투자, LS는 네이버 리서치에 SK하이닉스 원문 PDF가 없어 미포함
 
 ## 찾았지만 넣지 않은 것
 
 - 같은 증권사의 더 이른 리포트: 하나(01-30, 04-24), 대신(02-23), 키움(04-24, 2Q26E 81,262), 현대차(05-13, 2Q26E 88,144) → 증권사별 최신 1건만 사용
 - 키움 01-30 첨부(/39/20260130): 삼성전자 리포트라 제외
 - 미래에셋증권 링크 2건: PDF가 아닌 페이지로 응답해 읽지 못함
-- 3분기는 원문 PDF를 3건만 확보 → 네이버 금융 리서치에서 같은 기간 리포트 추가 권장
+- 3분기: 12-08 네이버 금융 리서치 원문 PDF 10건 추가 → 12개 증권사. 유진은 07-31 리포트를 10-08 리포트(3Q26E 97,829)로 교체
+- 미래에셋증권 리포트(07-29~10-29 8건): PDF 표가 이미지라 텍스트로 숫자를 읽지 못해 제외
+- 한화 08-20(자사주 공시 코멘트), 하나 08-20(자사주 공시), SK 08-03(NDR 후기), 현대차 08-05(07-14 2Q 리포트 재게시): 분기 추정 표 없음 또는 중복이라 제외
+- 메리츠 10-29 게시분: 10-12 리포트(이미 3분기 반영) 재게시라 4분기에서 제외
