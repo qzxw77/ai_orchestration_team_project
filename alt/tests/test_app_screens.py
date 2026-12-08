@@ -97,7 +97,9 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
 
 def test_ap02_past_quarter_with_uploaded_rows(tmp_path, monkeypatch):
     """다른 분기 행을 올리면 같은 화면이 그 분기로 동작한다 (발표 뒤 리포트 제외, 숫자 점검)."""
-    reports = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8") + MULTI_ROWS
+    # 저장소 reports.csv에서 2026Q3 행은 빼고 가상 행만 쓴다 (저장소에 실제 2026Q3 리포트가 늘어도 같은 결과)
+    repo_lines = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    reports = "".join(line for line in repo_lines if not line.startswith("2026Q3,")) + MULTI_ROWS
     app = _run_app(tmp_path, monkeypatch, reports_text=reports, quarter="2026Q3")
     assert not app.exception
     captions = "\n".join(caption.value for caption in app.caption)
