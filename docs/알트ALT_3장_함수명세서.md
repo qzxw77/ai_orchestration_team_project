@@ -50,7 +50,7 @@ dict는 정해진 키를 항상 모두 담고 값은 파이썬 기본 타입만 
 
 **흐름:** 업로드 CSV(구역 A) → read_uploaded_csv → import_exports(clean_exports, upsert_records) → data/exports.csv → run_forecast(load_actuals, aggregate_quarterly, estimate_revenue, detect_anomaly, extract_guidance, compare_guidance, generate_brief_detail) → B, C, D 구역.
 
-**검증:** tests/test_upload_backend.py, test_ratio_rule.py, test_band.py, test_llm_module.py, test_app_screens.py (함수별 매핑은 5장)
+**검증:** tests/test_upload_backend.py, test_ratio_rule.py, test_band.py, test_llm_module.py, test_regression.py, test_app_screens.py (함수별 매핑은 5장)
 
 ### UI (app.py)
 
@@ -278,8 +278,8 @@ extract_guidance / generate_brief_detail
 | USE_MOCK | 환경 변수 USE_MOCK이 'false'일 때만 실제 호출, 값이 없거나 그 밖이면 mock (비용 0원). 배포 사이트는 Streamlit Secrets 값을 환경 변수로 옮겨 씀 |
 | LLM_MODEL | 기본 claude-haiku-5-5 (개발), 최종 품질 확인은 .env에서 claude-sonnet-5-5 |
 | 출력과 시간 제한 | max_tokens 2000 (stop_reason이 max_tokens면 경고 기록), 요청당 20초, effort 'low' (thinking, temperature는 보내지 않음) |
-| 재시도 | RateLimit, Timeout, 5xx만 최대 3번 (대기 1초, 2초, retry-after가 있으면 최대 10초). SDK 자체 재시도는 끔 (max_retries=0) |
-| 메시지 구성 | system = prompts 지시문 + INJECTION_GUARD(보안 규칙 3줄) / user = '[원문]' 또는 '[입력]' + <데이터> ... </데이터> (데이터 속 구분자 문자열은 지움) / 응답은 text 블록만 이어 붙임 |
+| 재시도 | RateLimit, Timeout, 5xx만 최대 3번 (대기 1초, 2초, retry-after가 0 이상 유한 숫자면 최대 10초 적용, 음수·NaN·무한대·비숫자는 지수 백오프로 대체). SDK 자체 재시도는 끔 (max_retries=0) |
+| 메시지 구성 | system = prompts 지시문 + INJECTION_GUARD(보안 규칙 3줄) / user = '[원문]' 또는 '[입력]' + <데이터> ... </데이터> (데이터 속 구분자 문자열은 지움) / 응답은 text 블록 중 문자열(str)인 text만 이어 붙임 (text가 None이거나 content가 비어 있어도 예외 없이 빈 문자열로 처리) |
 
 ### `extract_guidance(transcript_text: str) -> dict` (guidance 8키)
 
@@ -367,4 +367,4 @@ generate_brief(forecast: dict, anomaly: dict, consistency: dict) -> str는 gener
 
 결과는 session_state(forecast_result)에 보관해 위젯 조작으로는 다시 부르지 않는다. 다시 부르는 경우는 분기 변경, '최신 자료로 다시 예측', 'AI 브리프 다시 받기' 세 가지뿐이다.
 
-개발과 테스트는 USE_MOCK=true와 가짜 클라이언트(tests/test_llm_module.py)로 하고, 실제 호출은 E2E에서만 한다 (14주차 3.3 API 사용 한도 관리).
+개발과 테스트는 USE_MOCK=true와 가짜 클라이언트(tests/test_llm_module.py, tests/test_regression.py)로 하고, 실제 호출은 E2E에서만 한다 (14주차 3.3 API 사용 한도 관리).

@@ -32,7 +32,7 @@ LLM은 ① 매출 예측에서만 쓴다. 구역 B가 예측을 실행할 때 �
 |   |	[앱 밖] report_manual_summary.md
 |   |-- data/	actuals, consensus, reports, fx, transcripts/
 |   |-- samples/	업로드 예시 CSV 4개
-|   |-- tests/	pytest 7개 파일, 191개 (5.1)
+|   |-- tests/	pytest 8개 파일, 211개 (5.1, test_regression.py 포함)
 |   |-- reports_pdf/	리포트 PDF (각자 PC, git 제외)
 |   `-- README.md, requirements.txt, pytest.ini, .env.example
 `-- ai_log/ 등	이전 작업 기록
@@ -60,7 +60,7 @@ LLM은 ① 매출 예측에서만 쓴다. 구역 B가 예측을 실행할 때 �
 | backtest_ratio_rule.py | 검증 도구 | 비율 규칙과 예상 범위 백테스트 |
 | data/ | 데이터 | actuals, consensus, reports, fx CSV와 transcripts/ |
 | samples/ | 검증 | 업로드 예시 CSV 4개 (정상, cp949, 필수 열 누락, 용량 초과) |
-| tests/ | 검증 | pytest 7개 파일, 191개 테스트 (5.1절) |
+| tests/ | 검증 | pytest 8개 파일, 211개 테스트 (5.1절, 회귀 테스트 test_regression.py 포함) |
 | reports_pdf/ | 앱 밖 | 리포트 PDF 보관 (각자 PC, git에는 업로드하지 않음) |
 | README.md, requirements.txt, pytest.ini, .env.example | 설정 | 실행 방법, 패키지 버전 고정, 테스트 경로, 키 이름 견본 |
 
@@ -90,7 +90,7 @@ GitHub main 브랜치 화면(그림 2-2)과 코드를 표 2-1, 2-2와 대조했�
 
 | 확인 항목 | 확인 방법 | 결과 |
 | --- | --- | --- |
-| 폴더와 파일 목록 | 표 2-1과 그림 2-2 대조 | 일치. alt/의 폴더 5개와 파일 8개, hynix_nowcast/ 5개, prompts/ 3개, samples/ 4개, tests/ 7개 파일이 표 2-1과 같음 |
+| 폴더와 파일 목록 | 표 2-1과 그림 2-2 대조 | 일치 (그림 2-2 시점 tests/ 7개 파일, 이후 회귀 테스트 test_regression.py 추가로 8개 파일) |
 | 저장소 루트 | 그림 2-2 (가) | .devcontainer/, ai_log/, alt/, docs/와 .gitignore 확인. |
 | git 제외 파일 | 그림 2-2 (가)의 alt/ 목록, (나)의 data/ 목록 | 일치. data/에는 커밋 대상 CSV 4개와 transcripts/만 있고, exports.csv, forecasts.csv, raw_exports_last.csv, .env, *.xlsx, reports_pdf/는 없음 |
 
