@@ -4,8 +4,12 @@
     RG08~RG15  데이터 적재·전처리 경계: 빈 줄 포함 CSV 행 번호 일치, 손상·비유한 FnGuide 엑셀 오류 변환,
                select_consensus 비유한 금액·NaN URL 방어, select_reports broker 열 누락 KeyError,
                aggregate_quarterly lag_months 정수 검증 및 정적 규칙
+    RG16~RG21  예측·이상치·실적·리포트 점검 경계: 첫 달 0 수출 분기 ZeroDivisionError 방어,
+               detect_anomaly threshold bool·비숫자 TypeError 및 비유한 ValueError,
+               compare_actual 범위 역전(lower > upper) no_forecast,
+               check_report_estimates 0.5배·2.0배 부동소수점 경계 통과 및 정적 규칙
 
-추후 커밋(forecaster, backend, app)에서 수정하는 버그와
+추후 커밋(backend, app)에서 수정하는 버그와
 경계 조건의 회귀 테스트를 이 파일 아래 구역으로 계속 추가한다.
 """
 
@@ -22,7 +26,7 @@ import anthropic
 import pandas as pd
 import pytest
 
-from hynix_nowcast import data_loader, llm_module, preprocess
+from hynix_nowcast import data_loader, forecaster, llm_module, preprocess
 
 # =============================================================================
 # 1. LLM 호출 방어 회귀 테스트 (RG01~RG07)
@@ -361,3 +365,162 @@ def test_rg15_data_and_preprocess_keep_static_rules():
                 assert "hynix_nowcast" not in node.module
             elif isinstance(node, ast.Import):
                 assert all("hynix_nowcast" not in alias.name for alias in node.names)
+
+
+# =============================================================================
+# 3. 예측·이상치·실적·리포트 점검 경계 회귀 테스트 (RG16~RG21)
+# =============================================================================
+def _sample_anomaly_exports(target_ym: str = "2026-10") -> pd.DataFrame:
+    """detect_anomaly가 z-score를 계산할 수 있는 25개월 정상 월별 수출 표를 만든다."""
+    rows = []
+    # 2024-10 ~ 2026-10 (25개월): 직전 12개월 YoY가 서로 달라 std > 0
+    for offset in range(-24, 1):
+        ym = forecaster._shift_ym(target_ym, offset)
+        base = 100.0 if offset < -12 else 110.0 + (offset + 12) * 3.0
+        for region in forecaster.ALLOWED_REGIONS:
+            rows.append({"ym": ym, "region": region, "export_usd": base})
+    return pd.DataFrame(rows)
+
+
+def test_rg16_fill_factor_zero_initial_months_returns_none():
+    """분기 전체 수출은 양수지만 앞 months_available개월 합이 0이면 _fill_factor는 0.0 대신 None을 반환한다."""
+    monthly = forecaster._complete_monthly_exports(
+        pd.DataFrame(
+            [
+                {"ym": "2026-01", "region": "이천시", "export_usd": 0.0},
+                {"ym": "2026-01", "region": "청주시", "export_usd": 0.0},
+                {"ym": "2026-02", "region": "이천시", "export_usd": 0.0},
+                {"ym": "2026-02", "region": "청주시", "export_usd": 0.0},
+                {"ym": "2026-03", "region": "이천시", "export_usd": 500.0},
+                {"ym": "2026-03", "region": "청주시", "export_usd": 500.0},
+            ]
+        )
+    )
+    assert forecaster._fill_factor(monthly, "2026Q1", 1) is None
+    assert forecaster._fill_factor(monthly, "2026Q1", 2) is None
+
+
+def test_rg17_estimate_revenue_zero_first_month_past_quarter_no_zero_division():
+    """과거 분기 중 첫 달 수출이 0인 분기가 섞여 있어도 1개월 시점 estimate_revenue가 ZeroDivisionError 없이 완료된다."""
+    fx = 1000.0
+    export_q = 1_000_000_000.0
+    ratios = [2.0, 2.1, 2.0, 2.2, 2.6, 2.4, 2.9, 2.7]
+    quarters = [f"{2025 + i // 4}Q{i % 4 + 1}" for i in range(len(ratios) + 1)]
+    quarterly = pd.DataFrame(
+        {
+            "quarter": quarters,
+            "export_usd": [export_q] * len(ratios) + [export_q / 3],
+            "months_available": [3] * len(ratios) + [1],
+            "fx_avg": [fx] * len(quarters),
+        }
+    )
+    actuals = pd.DataFrame(
+        {
+            "quarter": quarters[:-1],
+            "revenue_krw": [r * fx * export_q for r in ratios],
+            "announced_date": ["2025-01-01"] * len(ratios),
+        }
+    )
+    # 2026Q1은 첫 달 수출이 0이고 나머지 두 달에 수출이 몰린 경우 -> 채점 시 건너뛰어 3개 분기로 past_error 계산
+    monthly_rows = []
+    for quarter in quarters:
+        year, q_num = int(quarter[:4]), int(quarter[-1])
+        shares = [0.0, 0.5, 0.5] if quarter == "2026Q1" else [0.3, 0.35, 0.35]
+        n_months = 1 if quarter == "2027Q1" else 3
+        for offset in range(n_months):
+            ym = f"{year}-{(q_num - 1) * 3 + offset + 1:02d}"
+            for region in forecaster.ALLOWED_REGIONS:
+                monthly_rows.append({"ym": ym, "region": region, "export_usd": export_q * shares[offset] / 2})
+    monthly = pd.DataFrame(monthly_rows)
+
+    result = forecaster.estimate_revenue(quarterly, actuals, "2027Q1", ratio_rule="auto", exports_df=monthly)
+    assert result["status"] == forecaster.FORECAST_STATUS_OK
+    assert result["band_method"] == forecaster.BAND_METHOD_PAST_ERROR
+    assert result["band_error_count"] == 3
+    assert result["lower_krw"] <= result["estimate_krw"] <= result["upper_krw"]
+
+    # 두 개 과거 분기의 첫 달 수출이 0이면 남은 채점 분기가 2개(< 3)라 ratio_range로 안전하게 대체된다
+    monthly_two_zero = monthly.copy()
+    monthly_two_zero.loc[monthly_two_zero["ym"] == "2026-04", "export_usd"] = 0.0
+    fallback = forecaster.estimate_revenue(quarterly, actuals, "2027Q1", ratio_rule="auto", exports_df=monthly_two_zero)
+    assert fallback["status"] == forecaster.FORECAST_STATUS_OK
+    assert fallback["band_method"] == forecaster.BAND_METHOD_RATIO_RANGE
+    assert fallback["band_error_count"] == 2
+
+
+@pytest.mark.parametrize("bad_threshold", [True, False, "2.0", None])
+def test_rg18_detect_anomaly_bool_or_non_number_threshold_raises_type_error(bad_threshold):
+    """detect_anomaly의 threshold에 bool 또는 비숫자를 넘기면 데이터 유무와 무관하게 TypeError를 낸다."""
+    valid_df = _sample_anomaly_exports("2026-10")
+    empty_df = valid_df.iloc[0:0]
+    with pytest.raises(TypeError):
+        forecaster.detect_anomaly(valid_df, "2026-10", threshold=bad_threshold)
+    with pytest.raises(TypeError):
+        forecaster.detect_anomaly(empty_df, "2026-10", threshold=bad_threshold)
+
+
+@pytest.mark.parametrize("non_finite", [math.nan, math.inf, -math.inf])
+def test_rg18b_detect_anomaly_non_finite_threshold_raises_value_error(non_finite):
+    """detect_anomaly의 threshold가 NaN이나 무한대이면 조용히 False를 내지 않고 ValueError를 낸다."""
+    valid_df = _sample_anomaly_exports("2026-10")
+    with pytest.raises(ValueError):
+        forecaster.detect_anomaly(valid_df, "2026-10", threshold=non_finite)
+    normal = forecaster.detect_anomaly(valid_df, "2026-10", threshold=2.0)
+    assert type(normal["is_anomaly"]) is bool
+
+
+@pytest.mark.parametrize(
+    "lower, estimate, upper",
+    [
+        (130e12, 120e12, 110e12),  # lower > upper (범위 역전)
+        (125e12, 120e12, 140e12),  # estimate < lower
+        (90e12, 120e12, 110e12),   # estimate > upper
+    ],
+)
+def test_rg19_compare_actual_invalid_band_returns_no_forecast(lower, estimate, upper):
+    """compare_actual은 lower <= estimate <= upper를 어기는 forecast를 compare_consensus와 같이 no_forecast로 처리한다."""
+    bad_forecast = {
+        "quarter": "2026Q4",
+        "status": "ok",
+        "estimate_krw": estimate,
+        "lower_krw": lower,
+        "upper_krw": upper,
+    }
+    actual = {"quarter": "2026Q4", "revenue_krw": 120e12}
+    result = forecaster.compare_actual(bad_forecast, actual)
+    assert result == {
+        "status": forecaster.ACTUAL_STATUS_NO_FORECAST,
+        "actual_krw": None,
+        "error_pct": None,
+        "position": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "estimate, previous, expected_empty",
+    [
+        (50e12, 100e12, True),                      # 정확히 0.5배
+        (200e12, 100e12, True),                     # 정확히 2.0배
+        (0.3 * 1e12, 2 * (0.1 + 0.2) * 1e12, True), # 부동소수점 0.4999999999999999 -> 반올림 시 0.5배 통과
+        (2 * (0.1 + 0.2) * 1e12, 0.3 * 1e12, True), # 부동소수점 2.0000000000000004 -> 반올림 시 2.0배 통과
+        (49.9e12, 100e12, False),                   # 0.5배 미만 경고
+        (200.1e12, 100e12, False),                  # 2.0배 초과 경고
+    ],
+)
+def test_rg20_check_report_estimates_exact_ratio_boundaries(estimate, previous, expected_empty):
+    """check_report_estimates는 0.5배·2.0배 경계에서 부동소수점 오차로 오탐하지 않고 정확히 통과시킨다."""
+    flags = forecaster.check_report_estimates([estimate], previous_actual_krw=previous)
+    assert (flags == [[]]) is expected_empty
+
+
+def test_rg21_forecaster_keeps_static_rules():
+    """forecaster.py는 except Exception 및 모듈 간 import를 사용하지 않는다."""
+    tree = ast.parse(Path(forecaster.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            handler_name = "(bare)" if node.type is None else getattr(node.type, "id", "")
+            assert handler_name not in {"Exception", "BaseException", "(bare)"}, f"forecaster.py:{node.lineno}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert "hynix_nowcast" not in node.module
+        elif isinstance(node, ast.Import):
+            assert all("hynix_nowcast" not in alias.name for alias in node.names)
