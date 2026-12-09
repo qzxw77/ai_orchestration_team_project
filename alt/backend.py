@@ -23,6 +23,7 @@
 import argparse
 import hashlib
 import logging
+import math
 import os
 import sys
 from datetime import date
@@ -116,6 +117,7 @@ def refresh_data(
     exports_start = collect_ym
     if not full and len(exports) > 0:
         exports_start = max(collect_ym, _shift_ym(exports["ym"].max(), -REFRESH_OVERLAP_MONTHS))
+    exports_start = min(exports_start, today.strftime("%Y-%m"))
     exports_period = f"{exports_start}~{today:%Y-%m}"
     exports_added = None
     try:
@@ -297,11 +299,14 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
         )
     # 상한보다 1행만 더 읽어 초과 여부를 판단한다 (큰 파일을 끝까지 메모리에 올리지 않는다)
     read_options = {"dtype": str, "keep_default_na": False, "nrows": MAX_UPLOAD_ROWS + 1}
+    can_seek = hasattr(source, "seek") and (not hasattr(source, "seekable") or source.seekable())
     try:
         try:
+            if can_seek:
+                source.seek(0)
             table = pd.read_csv(source, encoding="utf-8-sig", **read_options)
         except UnicodeDecodeError:
-            if hasattr(source, "seek"):
+            if can_seek:
                 source.seek(0)
             table = pd.read_csv(source, encoding="cp949", **read_options)
     except pd.errors.EmptyDataError as exc:
@@ -322,9 +327,9 @@ def _upload_size_bytes(source: object) -> int | None:
         바이트 수. 잴 수 없으면 None (행 수 상한으로만 막는다).
     """
     size = getattr(source, "size", None)
-    if isinstance(size, int):
+    if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
         return size
-    if hasattr(source, "seek") and hasattr(source, "tell"):
+    if hasattr(source, "seek") and hasattr(source, "tell") and (not hasattr(source, "seekable") or source.seekable()):
         position = source.tell()
         source.seek(0, os.SEEK_END)
         end = source.tell()
@@ -443,7 +448,9 @@ def history_display_table(history: pd.DataFrame) -> pd.DataFrame:
         열이 분기, 실행일, 예상 매출, 하한, 상한(조 원), 직전 분기 대비, 적용 비율, 반영 개월, 상태인 새 DataFrame.
     """
     def trillion(value: object) -> str:
-        return _number_text(value / KRW_PER_TRILLION, 1) if isinstance(value, (int, float)) else "-"
+        if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return "-"
+        return _number_text(value / KRW_PER_TRILLION, 1)
 
     return pd.DataFrame(
         {
@@ -664,7 +671,7 @@ def track_summary(track: pd.DataFrame) -> dict:
         "scored": int(len(scored)),
         "alt_hits": int(sum(bool(value) for value in scored["hit"])),
         "baseline_hits": int((scored["surprise"] == forecaster.SURPRISE_IN_LINE).sum()),
-        "quarters": f"{scored['quarter'].iloc[0]}~{scored['quarter'].iloc[-1]}",
+        "quarters": f"{scored['quarter'].min()}~{scored['quarter'].max()}",
         "eval_period": period,
         "eval_total": total,
     }
@@ -989,7 +996,7 @@ def _range_text(lower: object, upper: object) -> str:
     """
     values = []
     for value in (lower, upper):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or pd.isna(value):
+        if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return "-"
         values.append(value / KRW_PER_TRILLION)
     return f"{values[0]:.1f}~{values[1]:.1f}조 원"
@@ -1053,16 +1060,31 @@ def export_conversion(forecast_result: dict | None) -> dict:
     forecast = forecast_result.get("forecast") or {}
     quarterly = forecast_result.get("quarterly")
     estimate, months = forecast.get("estimate_krw"), forecast.get("months_available")
-    if quarterly is None or not isinstance(estimate, (int, float)) or not isinstance(months, int) or months <= 0:
+    if (
+        quarterly is None
+        or pd.api.types.is_bool(estimate)
+        or not isinstance(estimate, (int, float))
+        or not math.isfinite(estimate)
+        or estimate <= 0
+        or pd.api.types.is_bool(months)
+        or not isinstance(months, int)
+        or months <= 0
+    ):
         return empty
     row = quarterly.loc[quarterly["quarter"] == forecast.get("quarter")]
-    if len(row) == 0 or pd.isna(row["export_usd"].iloc[0]) or float(row["export_usd"].iloc[0]) <= 0:
+    if len(row) == 0 or pd.isna(row["export_usd"].iloc[0]):
         return empty
-    quarter_export = float(row["export_usd"].iloc[0]) * forecaster.MONTHS_PER_QUARTER / months
+    raw_export = float(row["export_usd"].iloc[0])
+    if not math.isfinite(raw_export) or raw_export <= 0:
+        return empty
+    quarter_export = raw_export * forecaster.MONTHS_PER_QUARTER / months
+    krw_per_export = float(estimate / quarter_export)
+    if not math.isfinite(krw_per_export) or krw_per_export <= 0:
+        return empty
     return {
         "available": True,
         "alt_quarter_export_usd": quarter_export,
-        "krw_per_export_usd": float(estimate / quarter_export),
+        "krw_per_export_usd": krw_per_export,
         "months_available": months,
         "mean_export_usd": None,
     }
@@ -1125,11 +1147,16 @@ def reports_display_table(
             _pct_text((revenue / value - 1) * 100) if value else "-"
             for revenue, value in zip(table["report_revenue_krw"], matched)
         ]
-    if isinstance(krw_per_export_usd, (int, float)) and krw_per_export_usd > 0:
+    if (
+        not pd.api.types.is_bool(krw_per_export_usd)
+        and isinstance(krw_per_export_usd, (int, float))
+        and math.isfinite(krw_per_export_usd)
+        and krw_per_export_usd > 0
+    ):
         columns["수출 환산(억 달러)"] = table["report_revenue_krw"].map(
             lambda value: _number_text(value / krw_per_export_usd / USD_PER_100M, 1)
         )
-    if checks is not None and any(checks):
+    if checks is not None and len(checks) == len(table) and any(checks):
         columns["점검"] = [", ".join(items) if items else "-" for items in checks]
     columns["핵심 포인트"] = table["key_point"].astype(str)
     columns["원문"] = table["source_url"].astype(str)
@@ -1153,7 +1180,7 @@ def revenue_comparison_table(
     rows: list[dict] = []
 
     def add(kind: str, name: str, revenue: object, when: str) -> None:
-        if isinstance(revenue, bool) or not isinstance(revenue, (int, float)) or pd.isna(revenue):
+        if pd.api.types.is_bool(revenue) or not isinstance(revenue, (int, float)) or not math.isfinite(revenue):
             return
         rows.append(
             {
@@ -1208,9 +1235,12 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
         if compared:
             above = sum(1 for revenue, value in compared if revenue > value)
             mean_gap = sum((revenue / value - 1) * 100 for revenue, value in compared) / len(compared)
+            trend = (
+                "컨센서스보다 높은 쪽" if mean_gap > 0 else "컨센서스보다 낮은 쪽" if mean_gap < 0 else "컨센서스와 같은 수준"
+            )
             items.append(
                 f"발간일 컨센서스 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
-                f"→ 증권사 최신 추정이 컨센서스보다 {'높은 쪽' if mean_gap > 0 else '낮은 쪽'}"
+                f"→ 증권사 최신 추정이 {trend}"
             )
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
@@ -1373,7 +1403,7 @@ def export_text(value_usd: object) -> str:
     Returns:
         "1,234.5억 달러" 또는 값이 없으면 "-".
     """
-    if isinstance(value_usd, bool) or not isinstance(value_usd, (int, float)) or pd.isna(value_usd):
+    if pd.api.types.is_bool(value_usd) or not isinstance(value_usd, (int, float)) or not math.isfinite(value_usd):
         return "-"
     return f"{value_usd / USD_PER_100M:,.1f}억 달러"
 
@@ -1444,16 +1474,20 @@ def _read_table(
     Returns:
         DataFrame. 파일이 없으면 columns 열의 0행 표(float_columns는 float64, int_columns는 int64, 나머지 문자열).
     """
+    empty = pd.DataFrame(
+        {
+            column: pd.Series(
+                dtype="float64" if column in float_columns else "int64" if column in int_columns else str
+            )
+            for column in columns
+        }
+    )
     if not path.exists():
-        return pd.DataFrame(
-            {
-                column: pd.Series(
-                    dtype="float64" if column in float_columns else "int64" if column in int_columns else str
-                )
-                for column in columns
-            }
-        )
-    return pd.read_csv(path, dtype={column: str for column in STRING_COLUMNS}, encoding="utf-8-sig")
+        return empty
+    try:
+        return pd.read_csv(path, dtype={column: str for column in STRING_COLUMNS}, encoding="utf-8-sig")
+    except pd.errors.EmptyDataError:
+        return empty
 
 
 def _write_table(table: pd.DataFrame, path: Path) -> None:
@@ -1607,9 +1641,9 @@ def _number_text(value: object, digits: int) -> str:
     """숫자를 천 단위 쉼표와 소수 digits자리로 표시한다 (지수 표기 1.06e+10 대신 십진수).
 
     Returns:
-        "1,450.98" 같은 문자열. 숫자가 아니거나 NaN이면 "-".
+        "1,450.98" 같은 문자열. 숫자가 아니거나 bool, NaN, 무한대이면 "-".
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or pd.isna(value):
+    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "-"
     return f"{value:,.{digits}f}"
 
@@ -1633,20 +1667,21 @@ def _krw_text(value: object) -> str:
     Returns:
         "26.1조 원" 또는 값이 없으면 "-".
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or pd.isna(value):
+    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "-"
     return f"{value / KRW_PER_TRILLION:.1f}조 원"
 
 
 def _pct_text(value: object) -> str:
-    """퍼센트 값을 부호와 함께 표시한다.
+    """퍼센트 값을 부호와 함께 표시한다 (-0.0%는 +0.0%로 정규화).
 
     Returns:
         "+10.0%" 또는 값이 없으면 "-".
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or pd.isna(value):
+    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "-"
-    return f"{value:+.1f}%"
+    text = f"{value:+.1f}%"
+    return "+0.0%" if text == "-0.0%" else text
 
 
 def _print_refresh(refresh: dict) -> None:

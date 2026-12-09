@@ -8,9 +8,13 @@
                detect_anomaly threshold bool·비숫자 TypeError 및 비유한 ValueError,
                compare_actual 범위 역전(lower > upper) no_forecast,
                check_report_estimates 0.5배·2.0배 부동소수점 경계 통과 및 정적 규칙
+    RG22~RG32  백엔드 수치 경계·업로드·화면 안정화: export_conversion estimate=0/bool/inf 방어,
+               -0.0% 표기 정규화 및 inf/bool '-' 처리, refresh_data 수출 시작월 상한 보정,
+               read_uploaded_csv 스트림 되감기·bool size 거부, 0바이트 저장 CSV 안전 읽기,
+               track_summary 정렬 무관 구간, reports_display_table/reports_highlights 경계,
+               app.py 컨센서스 기록 expander 제목 None 방어 및 정적 규칙
 
-추후 커밋(backend, app)에서 수정하는 버그와
-경계 조건의 회귀 테스트를 이 파일 아래 구역으로 계속 추가한다.
+추후 커밋(리팩토링) 검증도 이 파일의 회귀 테스트와 전체 pytest로 함께 확인한다.
 """
 
 import ast
@@ -19,13 +23,14 @@ import json
 import math
 import types
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import anthropic
 import pandas as pd
 import pytest
 
+import backend
 from hynix_nowcast import data_loader, forecaster, llm_module, preprocess
 
 # =============================================================================
@@ -524,3 +529,256 @@ def test_rg21_forecaster_keeps_static_rules():
             assert "hynix_nowcast" not in node.module
         elif isinstance(node, ast.Import):
             assert all("hynix_nowcast" not in alias.name for alias in node.names)
+
+
+# =============================================================================
+# 4. 백엔드 수치 경계·업로드·화면 안정화 회귀 테스트 (RG22~RG32)
+# =============================================================================
+def _make_forecast_result(estimate=120e12, export_usd=6e9, months=1, status="ok"):
+    quarterly = pd.DataFrame(
+        {"quarter": ["2026Q4"], "export_usd": [export_usd], "months_available": [months], "fx_avg": [1400.0]}
+    )
+    return {
+        "status": status,
+        "as_of": "2026-12-03",
+        "forecast": {"quarter": "2026Q4", "status": status, "estimate_krw": estimate, "months_available": months},
+        "quarterly": quarterly,
+    }
+
+
+@pytest.mark.parametrize(
+    "estimate, export_usd, months",
+    [
+        (0, 6e9, 1),
+        (-10e12, 6e9, 1),
+        (math.nan, 6e9, 1),
+        (math.inf, 6e9, 1),
+        (True, 6e9, 1),
+        (120e12, 6e9, True),
+        (120e12, math.inf, 1),
+    ],
+)
+def test_rg22_export_conversion_rejects_zero_bool_non_finite_without_zero_division(tmp_path, estimate, export_usd, months):
+    """estimate=0·음수·NaN·inf·bool 등은 available=False를 반환해 run_reports에서 ZeroDivisionError가 나지 않는다."""
+    fc_res = _make_forecast_result(estimate=estimate, export_usd=export_usd, months=months)
+    export = backend.export_conversion(fc_res)
+    assert export["available"] is False and export["krw_per_export_usd"] is None
+
+    (tmp_path / "reports.csv").write_text(
+        REPORTS_HEADER + "2026Q4,A증권,2026-11-27,120300000000000,요약,https://example.com/a,user_a,user_b\n",
+        encoding="utf-8",
+    )
+    view = backend.run_reports("2026Q4", "2026-12-03", tmp_path, forecast_result=fc_res)
+    assert view["export"]["available"] is False and view["export"]["mean_export_usd"] is None
+
+
+@pytest.mark.parametrize("raw_pct, expected", [(-0.04, "+0.0%"), (-0.0, "+0.0%"), (0.0, "+0.0%"), (-0.06, "-0.1%")])
+def test_rg23_pct_text_normalizes_negative_zero(raw_pct, expected):
+    """_pct_text는 -0.04% 등 반올림 결과가 -0.0%인 값을 llm_module과 동일하게 '+0.0%'로 정규화한다."""
+    assert backend._pct_text(raw_pct) == expected
+
+
+@pytest.mark.parametrize("bad_value", [math.inf, -math.inf, math.nan, True, False, pd.Series([True]).iloc[0], "100", None])
+def test_rg24_display_formatters_and_tables_handle_inf_and_bool(bad_value):
+    """표시 포매터와 표 변환 함수는 inf·NaN·bool(numpy.bool_ 포함) 입력에 '-' 반환 또는 제외로 안전하게 동작한다."""
+    assert backend._number_text(bad_value, 1) == "-"
+    assert backend._krw_text(bad_value) == "-"
+    assert backend.trillion_text(bad_value) == "-"
+    assert backend._pct_text(bad_value) == "-"
+    assert backend._range_text(bad_value, 100e12) == "-"
+    assert backend._range_text(100e12, bad_value) == "-"
+    assert backend.export_text(bad_value) == "-"
+
+    history = pd.DataFrame(
+        [
+            {
+                "quarter": "2026Q4",
+                "as_of": "2026-12-03",
+                "estimate_krw": bad_value,
+                "lower_krw": bad_value,
+                "upper_krw": bad_value,
+                "qoq_change_pct": bad_value,
+                "ratio_used": bad_value,
+                "months_available": 1,
+                "status": "ok",
+            }
+        ]
+    )
+    shown_hist = backend.history_display_table(history)
+    assert shown_hist.loc[0, "예상 매출(조 원)"] == "-"
+    assert shown_hist.loc[0, "직전 분기 대비"] == "-"
+
+    reports_view = {
+        "table": pd.DataFrame(
+            [{"broker": "A증권", "published_date": "2026-11-27", "report_revenue_krw": bad_value}]
+        )
+    }
+    comp = backend.revenue_comparison_table(reports_view, None, None)
+    assert len(comp) == 0
+
+
+def test_rg25_refresh_data_clamps_exports_start_to_today(tmp_path, monkeypatch):
+    """수출 수집 시작 달이 today보다 뒤여도 fx와 같이 today 월로 보정해 시작월 역전 ValueError를 막는다."""
+    called = {}
+
+    def fake_fx(start, end):
+        called["fx"] = (start, end)
+        raise RuntimeError("테스트")
+
+    def fake_exports(start, end):
+        called["exports"] = (start, end)
+        raise RuntimeError("테스트")
+
+    monkeypatch.setattr(data_loader, "fetch_fx_rates", fake_fx)
+    monkeypatch.setattr(data_loader, "fetch_regional_exports", fake_exports)
+
+    result = backend.refresh_data(tmp_path, today=date(2026, 6, 15), full=True, start_ym="2026-10")
+    assert called["fx"] == ("2026-06-15", "2026-06-15")
+    assert called["exports"] == ("2026-06", "2026-06")
+    assert result["exports_period"] == "2026-06~2026-06"
+
+
+def test_rg26_read_uploaded_csv_rewinds_stream_and_ignores_bool_size():
+    """이미 읽혀 포인터가 끝으로 간 스트림도 seek(0) 후 정상 읽기하며, bool size 속성은 무시한다."""
+    payload = "priodTitle,sggNm,expUsdAmt\n2026.10,경기도 이천시,100\n".encode("utf-8")
+
+    class _Stream(io.BytesIO):
+        size = True  # bool은 int 하위 클래스지만 파일 크기로 인정하지 않는다
+
+    stream = _Stream(payload)
+    stream.read()  # 포인터를 끝으로 이동
+    assert backend._upload_size_bytes(stream) == len(payload)
+    table = backend.read_uploaded_csv(stream)
+    assert len(table) == 1 and table.loc[0, "priodTitle"] == "2026.10"
+
+
+def test_rg27_read_exports_handles_zero_byte_csv_safely(tmp_path):
+    """저장된 exports.csv 등이 0바이트 빈 파일이어도 EmptyDataError 없이 타입이 맞는 0행 표를 반환한다."""
+    (tmp_path / "exports.csv").write_bytes(b"")
+    exports = backend.read_exports(tmp_path)
+    assert len(exports) == 0
+    assert list(exports.columns) == list(preprocess.EXPORTS_COLUMNS)
+    assert exports["export_usd"].dtype == "float64"
+
+    (tmp_path / "forecasts.csv").write_bytes(b"")
+    forecasts = backend._read_forecasts(tmp_path / "forecasts.csv")
+    assert len(forecasts) == 0 and list(forecasts.columns) == list(backend.FORECASTS_COLUMNS)
+
+
+def test_rg28_track_summary_quarters_uses_min_max_even_if_unsorted():
+    """track_summary는 입력 표가 분기순으로 정렬되지 않아도 quarters를 min~max 순서로 계산한다."""
+    unsorted = pd.DataFrame(
+        [
+            {"quarter": "2026Q2", "hit": True, "surprise": "부합"},
+            {"quarter": "2023Q1", "hit": False, "surprise": "상회"},
+            {"quarter": "2024Q3", "hit": True, "surprise": "부합"},
+        ]
+    )
+    summary = backend.track_summary(unsorted)
+    assert summary["scored"] == 3
+    assert summary["quarters"] == "2023Q1~2026Q2"
+
+
+def test_rg29_reports_display_table_guards_bad_factor_and_mismatched_checks():
+    """reports_display_table은 bool/inf 환산 계수와 길이가 맞지 않는 checks를 안전하게 무시한다."""
+    table = pd.DataFrame(
+        [
+            {
+                "quarter": "2026Q4",
+                "broker": "A증권",
+                "published_date": "2026-11-27",
+                "report_revenue_krw": 120e12,
+                "key_point": "요약 A",
+                "source_url": "https://example.com/a",
+                "recorded_by": "u1",
+                "checked_by": "u2",
+            },
+            {
+                "quarter": "2026Q4",
+                "broker": "B증권",
+                "published_date": "2026-11-20",
+                "report_revenue_krw": 125e12,
+                "key_point": "요약 B",
+                "source_url": "https://example.com/b",
+                "recorded_by": "u1",
+                "checked_by": "u2",
+            },
+        ]
+    )
+    for bad_factor in (True, math.inf, math.nan, 0, -100):
+        shown = backend.reports_display_table(table, krw_per_export_usd=bad_factor)
+        assert "수출 환산(억 달러)" not in shown.columns
+    shown_mismatch = backend.reports_display_table(table, checks=[["직전 분기 실적의 2.50배"]])
+    assert "점검" not in shown_mismatch.columns and len(shown_mismatch) == 2
+
+
+def test_rg30_reports_highlights_zero_mean_gap_text():
+    """발간일 컨센서스 대비 평균 차이가 정확히 0이면 '낮은 쪽'이 아니라 '컨센서스와 같은 수준'으로 표기한다."""
+    table = pd.DataFrame(
+        [
+            {
+                "quarter": "2026Q4",
+                "broker": "A증권",
+                "published_date": "2026-11-20",
+                "report_revenue_krw": 120e12,
+                "key_point": "요약",
+                "source_url": "https://example.com/a",
+                "recorded_by": "u1",
+                "checked_by": "u2",
+            }
+        ]
+    )
+    reports_view = {
+        "quarter": "2026Q4",
+        "table": table,
+        "summary": {"status": "ok", "count": 1, "mean_krw": 120e12, "min_krw": 120e12, "max_krw": 120e12, "latest_date": "2026-11-20"},
+        "unchecked": 0,
+    }
+    consensus_view = {
+        "history": pd.DataFrame([{"consensus_date": "2026-11-20", "consensus_revenue_krw": 120e12}]),
+        "consensus": {"status": "ok", "consensus_date": "2026-11-20", "consensus_revenue_krw": 120e12},
+    }
+    items = backend.reports_highlights(reports_view, consensus_view, None)
+    assert any("평균 +0.0% → 증권사 최신 추정이 컨센서스와 같은 수준" in item for item in items)
+    assert not any("낮은 쪽" in item for item in items)
+
+
+def test_rg31_app_consensus_records_label_guards_none_window():
+    """app.py의 _consensus_records_label은 window가 None이거나 기간이 없어도 'None~None'을 출력하지 않는다."""
+    app_path = Path(backend.__file__).resolve().parent / "app.py"
+    app_source = app_path.read_text(encoding="utf-8")
+    tree = ast.parse(app_source)
+    helper_node = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_consensus_records_label"),
+        None,
+    )
+    assert helper_node is not None, "app.py에 _consensus_records_label 함수가 있어야 합니다"
+    ns: dict = {}
+    exec(compile(ast.Module(body=[helper_node], type_ignores=[]), "app.py", "exec"), ns)
+    label_fn = ns["_consensus_records_label"]
+
+    assert label_fn(None) == "컨센서스 기록 (기간 정보 없음)"
+    assert label_fn({"start": None, "end": None}) == "컨센서스 기록 (기간 정보 없음)"
+    assert label_fn({"start": "2026-10-28", "end": None}) == "컨센서스 기록 (기간 정보 없음)"
+    assert label_fn({"start": "2026-10-28", "end": "2026-10-20"}) == "컨센서스 기록 (아직 FQ1 기간 전)"
+    assert label_fn({"start": "2026-10-28", "end": "2026-12-04"}) == "컨센서스 기록 (2026-10-28\~2026-12-04, 이 분기가 FQ1인 기간)"
+    assert "st.expander(_consensus_records_label(window))" in app_source
+
+
+def test_rg32_backend_and_app_keep_static_rules():
+    """backend.py와 app.py는 except Exception 미사용, app.py는 pandas·use_container_width 미사용 규칙을 지킨다."""
+    alt_dir = Path(backend.__file__).resolve().parent
+    for name in ("backend.py", "app.py"):
+        text = (alt_dir / name).read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler):
+                handler_name = "(bare)" if node.type is None else getattr(node.type, "id", "")
+                assert handler_name not in {"Exception", "BaseException", "(bare)"}, f"{name}:{node.lineno}"
+            if name == "app.py":
+                if isinstance(node, ast.Import):
+                    assert all(alias.name != "pandas" for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    assert node.module != "pandas"
+        if name == "app.py":
+            assert "use_container_width" not in text

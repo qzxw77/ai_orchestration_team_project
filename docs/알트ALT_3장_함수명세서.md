@@ -71,15 +71,15 @@ dict는 정해진 키를 항상 모두 담고 값은 파이썬 기본 타입만 
 
 | 시그니처 | 동작과 반환 | 예외와 경계 |
 | --- | --- | --- |
-| `read_uploaded_csv(source: object) -> DataFrame` | 경로나 업로드 파일 객체를 모든 열 문자열로 읽음. UTF-8(BOM 허용)로 못 읽으면 처음으로 되돌려 cp949<br>반환 모든 값이 문자열인 원자료 표 (빈칸은 빈 문자열) | ValueError '빈 파일:', '인코딩 오류:', 'CSV 형식 오류:', '용량 초과:'<br>경계 5MB 상한을 먼저 보고, 10만 행 상한은 상한 + 1행만 읽어 판단 (같으면 통과)<br>크기를 잴 수 없는 입력 행 상한으로만 막음 |
+| `read_uploaded_csv(source: object) -> DataFrame` | 경로나 업로드 파일 객체를 모든 열 문자열로 읽음 (탐색 가능한 스트림은 읽기 전 처음으로 되감음). UTF-8(BOM 허용)로 못 읽으면 처음으로 되돌려 cp949<br>반환 모든 값이 문자열인 원자료 표 (빈칸은 빈 문자열) | ValueError '빈 파일:', '인코딩 오류:', 'CSV 형식 오류:', '용량 초과:'<br>경계 5MB 상한을 먼저 보고(bool size 무시), 10만 행 상한은 상한 + 1행만 읽어 판단 (같으면 통과)<br>크기를 잴 수 없는 입력 행 상한으로만 막음 |
 | `import_exports(raw_df: DataFrame, data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None) -> dict` | clean_exports → upsert_records(새 값 우선) → exports.csv 저장<br>collected_at 열이 없으면 정제 뒤 올린 날짜로 채움<br>반환 dict 5키 (exports, raw_rows, clean_rows, added, updated) | ValueError clean_exports 메시지 그대로, 저장 안 함<br>같은 파일 재업로드 added 0, updated n<br>열 이름만 모두 0 |
-| `read_exports(data_dir: Path = DEFAULT_DATA_DIR) -> DataFrame` | 저장된 exports 표를 읽음<br>반환 exports | 파일 없음 dtype을 지정한 0행 |
+| `read_exports(data_dir: Path = DEFAULT_DATA_DIR) -> DataFrame` | 저장된 exports 표를 읽음<br>반환 exports | 파일 없음 또는 0바이트 빈 파일 dtype을 지정한 0행 |
 | `run_forecast(target_quarter: str, data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None, threshold: float = 2.0) -> dict` | 분기 형식 검사 → load_actuals → aggregate_quarterly → estimate_revenue<br>no_data가 아니면 detect_anomaly → 직전 분기 컨콜로 extract_guidance → compare_guidance → generate_brief_detail → forecasts.csv에 (quarter, as_of) 1행 upsert<br>반환 dict 16키 | no_data 안내 문장만 (LLM 0회, 이력 저장 안 함)<br>insufficient_history 가이던스 LLM 1회와 이력 저장, 브리프는 안내 한 줄<br>컨콜 파일 없음 가이던스는 LLM 없이 empty_input, 방향 비교 판단불가<br>같은 날 다시 실행 그날 이력 행을 덮어씀<br>ValueError '분기 형식 오류:', actuals.csv 오류, '컨콜 파일 인코딩 오류:'<br>FileNotFoundError actuals.csv 없음 |
 | `list_target_quarters(data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None) -> list[str]` | 수출 자료가 있는 분기와 진행 중인 분기, 최근 분기부터 | 저장 자료 없음 진행 중인 분기 1개 |
 | `default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None) -> str` | 두 지역 수출이 모두 있는 가장 최근 달의 분기 (진행 중 분기는 첫 달 공표 전이면 no_data라 피함) | 저장 자료 없음 진행 중인 분기 |
 | `exports_chart_table(exports: DataFrame, last_months: int = 25) -> DataFrame`<br>`exports_chart_long(exports: DataFrame, last_months: int = 25) -> DataFrame` | 차트용 넓은 표(index ym, 열 지역)와 긴 표(ym, region, export_100m_usd), 억 달러<br>대상 지역, 자료가 있는 최근 n개월만 | 빈 달은 채우지 않음<br>자료 없음 0행 |
 | `quarterly_display_table(quarterly: DataFrame) -> DataFrame`<br>`history_display_table(history: DataFrame) -> DataFrame`<br>`exports_display_table(exports: DataFrame) -> DataFrame` | 억 달러, 조 원, 부호 있는 %로 바꾼 화면 전용 표 (한글 열, 문자열 값)<br>계산과 저장에는 쓰지 않음 | 값 없음 '-' |
-| `[CLI: python backend.py]`<br>`refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None, full: bool = False, start_ym: str \| None = None) -> dict` | 환율과 수출을 이어 받아 저장 (환율은 마지막 날부터, 수출은 마지막 달 3개월 전부터, 처음이거나 full이면 2021-01부터)<br>관세청 원자료는 정제 전에 raw_exports_last.csv로 저장<br>반환 dict 8키 | 한쪽이 RuntimeError warnings에 남기고 다른 쪽 계속 (그쪽 *_added는 None)<br>ValueError '수집 시작 달 형식 오류:', 관세청 응답 정제 실패 (메시지 끝에 받은 원자료 경로, 수출은 저장 안 함, 환율은 저장됨) |
+| `[CLI: python backend.py]`<br>`refresh_data(data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None, full: bool = False, start_ym: str \| None = None) -> dict` | 환율과 수출을 이어 받아 저장 (환율은 마지막 날부터, 수출은 마지막 달 3개월 전부터, 처음이거나 full이면 2021-01부터; 시작일·시작월은 today 이하로 보정)<br>관세청 원자료는 정제 전에 raw_exports_last.csv로 저장<br>반환 dict 8키 | 한쪽이 RuntimeError warnings에 남기고 다른 쪽 계속 (그쪽 *_added는 None)<br>ValueError '수집 시작 달 형식 오류:', 관세청 응답 정제 실패 (메시지 끝에 받은 원자료 경로, 수출은 저장 안 함, 환율은 저장됨) |
 | `[CLI: python backend.py --check-api]`<br>`check_api(today: date \| None = None) -> dict` | 요청 2번(관세청 경기도 최근 공표 2개월, ECOS 최근 14일)으로 키, 응답 형식, 정제 가능 여부만 확인<br>반환 dict 6키, 저장 안 함 | RuntimeError, ValueError customs_error, fx_error에 문자열로 담음 (예외를 내지 않음) |
 
 ### 모듈 (hynix_nowcast)
@@ -154,7 +154,7 @@ dict는 정해진 키를 항상 모두 담고 값은 파이썬 기본 타입만 
 
 | 시그니처 | 동작과 반환 | 예외와 경계 |
 | --- | --- | --- |
-| `[구역 E]`<br>`render_consensus(result: dict \| None) -> None` | ok면 지표 4개(알트 추정, 컨센서스(기준일), 차이, 판정), 근거 줄(시점, 주의, 실적 발표 시 오차), 범위 막대<br>FQ1 기간 추이 그래프와 증권사 점(run_reports를 오류 표시 없이 읽음), 사후 검증 그래프와 표, 기록 표<br>session_state 없음 (부작용 없는 읽기라 Rerun마다 다시 계산) | result None st.info<br>파일 없음 st.warning, 형식 오류 st.error(원인 + 확인할 곳), 그 밖의 예외는 잡지 않음<br>no_forecast st.info<br>no_consensus st.info + 사후 검증 |
+| `[구역 E]`<br>`render_consensus(result: dict \| None) -> None` | ok면 지표 4개(알트 추정, 컨센서스(기준일), 차이, 판정), 근거 줄(시점, 주의, 실적 발표 시 오차), 범위 막대<br>FQ1 기간 추이 그래프와 증권사 점(run_reports를 오류 표시 없이 읽음), 사후 검증 그래프와 표, 기록 표<br>session_state 없음 (부작용 없는 읽기라 Rerun마다 다시 계산) | result None st.info<br>파일 없음 st.warning, 형식 오류 st.error(원인 + 확인할 곳), 그 밖의 예외는 잡지 않음<br>no_forecast st.info<br>no_consensus st.info + 사후 검증<br>window 기간이 없거나 FQ1 전이면 기록 expander 제목에 'None' 대신 안내 문구 표시 |
 
 ### 백엔드 (backend.py)
 
@@ -168,10 +168,10 @@ dict는 정해진 키를 항상 모두 담고 값은 파이썬 기본 타입만 
 | `consensus_window_history(consensus_view: dict \| None, forecast_result: dict \| None) -> DataFrame` | history 중 기간 안 행만 (원래 history는 그대로) | 기간을 정할 수 없음 0행 |
 | `consensus_timeline_table(consensus_view: dict \| None, reports_view: dict \| None, forecast_result: dict \| None) -> DataFrame` | 기간 안 컨센서스, 발간일이 기간 안인 증권사 추정, 알트 가로선 2점을 날짜 오름차순으로<br>반환 열 kind, name, date, revenue_trillion | 리포트 없음 reports_view=None<br>기간 안 컨센서스와 리포트가 모두 없음 0행<br>예측이 ok가 아님 알트 점 없음 |
 | `quarter_track_table(forecast_result: dict \| None, data_dir: Path = DEFAULT_DATA_DIR) -> DataFrame` | 실적이 나온 분기마다 t3 시점으로 다시 계산(컨센서스는 t3 전날까지 마지막 값)해 판정, 서프라이즈, 적중<br>예측 대상 분기는 '현재' 행<br>반환 TRACK_COLUMNS 13열 | 추정이 ok가 아니거나 3개월 미만인 분기 뺌<br>'현재' 행 예측이 ok이고 실적이 아직 없을 때만<br>예측 결과 없음 0행<br>consensus.csv를 못 읽음 컨센서스 없이 |
-| `track_summary(track: DataFrame) -> dict` | 평가 기간 2023Q1~2026Q2 중 적중이 정해진 분기만 세고 '항상 부합' 기준선과 나란히 (보고용, 합격 기준 아님)<br>반환 dict 6키 (scored, alt_hits, baseline_hits, quarters, eval_period, eval_total) | 셀 분기 없음 scored 0, quarters '-' |
+| `track_summary(track: DataFrame) -> dict` | 평가 기간 2023Q1~2026Q2 중 적중이 정해진 분기만 세고 '항상 부합' 기준선과 나란히 (보고용, 합격 기준 아님; quarters는 정렬과 무관하게 min~max)<br>반환 dict 6키 (scored, alt_hits, baseline_hits, quarters, eval_period, eval_total) | 셀 분기 없음 scored 0, quarters '-' |
 | `timepoint_by_date(quarter: str, as_of: str) -> str \| None` | 날짜 기준 t1 = 둘째 달 16일, t2 = 셋째 달 16일, t3 = 다음 달 16일부터 | t1 전, 형식 오류 None |
 | `t3_date(quarter: str) -> str` | 분기 종료 다음 달 16일 (예: 2025Q4 → 2026-01-16) | ValueError '분기 형식 오류:' |
-| `consensus_display_table(history: DataFrame) -> DataFrame`<br>`track_display_table(track: DataFrame) -> DataFrame`<br>`track_chart_long(track: DataFrame) -> DataFrame`<br>`trillion_text(value: object) -> str` | 기록 표, 사후 검증 표, 차트용 긴 표<br>원 단위 금액을 '104.6조 원'으로 | 값 없음 '-' (차트용 긴 표는 그 칸을 뺌) |
+| `consensus_display_table(history: DataFrame) -> DataFrame`<br>`track_display_table(track: DataFrame) -> DataFrame`<br>`track_chart_long(track: DataFrame) -> DataFrame`<br>`trillion_text(value: object) -> str` | 기록 표, 사후 검증 표, 차트용 긴 표<br>원 단위 금액을 '104.6조 원'으로, 부호 있는 %는 -0.0%를 '+0.0%'로 정규화 | 값 없음·bool·NaN·무한대 '-' (차트용 긴 표는 그 칸을 뺌) |
 
 ### 모듈 (hynix_nowcast)
 
@@ -233,12 +233,12 @@ dict는 정해진 키를 항상 모두 담고 값은 파이썬 기본 타입만 
 | 시그니처 | 동작과 반환 | 예외와 경계 |
 | --- | --- | --- |
 | `run_reports(target_quarter: str, as_of: str, data_dir: Path = DEFAULT_DATA_DIR, forecast_result: dict \| None = None) -> dict` | load_reports → 발간일 상한(예측 실행일과 발표 전날 중 이른 날) → select_reports → summarize_reports → export_conversion<br>반환 dict 10키 | FileNotFoundError, ValueError 그대로<br>발표 뒤 발간 빼고 excluded_after_announcement에 건수<br>forecast_result None 발표일 상한과 수출 환산 없음<br>부작용 없음 |
-| `export_conversion(forecast_result: dict \| None) -> dict` | 계수 = 알트 예상 매출 ÷ 분기 수출 추정<br>반환 dict 5키 (mean_export_usd는 run_reports가 채움) | 예측 없음, ok가 아님, 수출 0 이하 available False |
+| `export_conversion(forecast_result: dict \| None) -> dict` | 계수 = 알트 예상 매출 ÷ 분기 수출 추정<br>반환 dict 5키 (mean_export_usd는 run_reports가 채움) | 예측 없음, ok가 아님, 추정·수출·개월이 0 이하·bool·비유한이면 available False |
 | `reports_checks(reports_view: dict, consensus_view: dict \| None, forecast_result: dict \| None) -> list[list[str]]` | 직전 분기 실적과 발간일 컨센서스를 찾아 check_report_estimates에 넘김<br>반환 table 행 순서의 확인할 점 목록 | 없는 자료 그 비교만 건너뜀<br>경고일 뿐 집계와 판정은 바꾸지 않음 |
-| `reports_display_table(table: DataFrame, krw_per_export_usd: float \| None = None, consensus_history: DataFrame \| None = None, checks: list[list[str]] \| None = None) -> DataFrame` | 증권사, 발간일, 매출 추정, 핵심 포인트, 원문 열<br>인자가 있을 때만 발간일 컨센서스와 컨센 대비, 수출 환산, 점검 열 | 점검 열 확인할 점이 하나라도 있을 때만<br>확인 열 '확인필요' 행이 있을 때만 ('확인 전', '팀 확인') |
+| `reports_display_table(table: DataFrame, krw_per_export_usd: float \| None = None, consensus_history: DataFrame \| None = None, checks: list[list[str]] \| None = None) -> DataFrame` | 증권사, 발간일, 매출 추정, 핵심 포인트, 원문 열<br>인자가 있을 때만 발간일 컨센서스와 컨센 대비, 수출 환산(유한 양수 계수만), 점검 열 | 점검 열 길이가 표 행 수와 같고 확인할 점이 하나라도 있을 때만<br>확인 열 '확인필요' 행이 있을 때만 ('확인 전', '팀 확인') |
 | `revenue_comparison_table(reports_view: dict \| None, consensus_view: dict \| None, forecast_result: dict \| None) -> DataFrame` | 비교 차트용 표 (kind, name, revenue_trillion, export_100m_usd, date), 매출 오름차순 | 숫자가 아닌 값 넣지 않음<br>환산 계수 없음 export_100m_usd NaN |
-| `reports_highlights(reports_view: dict, consensus_view: dict \| None, forecast_result: dict \| None) -> list[str]` | 핵심 정리 최대 8개 (증권사 요약, 증권사 간 차이, 발간일 컨센서스 대비, 리포트 평균과 컨센서스, 알트와 리포트, 실적 오차, 점검 필요, 원문 대조 전) | 자료가 없는 항목 건너뜀<br>리포트 없음 빈 목록 |
-| `export_text(value_usd: object) -> str` | 달러 금액을 '1,234.5억 달러'로 | 값 없음 '-' |
+| `reports_highlights(reports_view: dict, consensus_view: dict \| None, forecast_result: dict \| None) -> list[str]` | 핵심 정리 최대 8개 (증권사 요약, 증권사 간 차이, 발간일 컨센서스 대비 — 평균 차이 0이면 '컨센서스와 같은 수준', 리포트 평균과 컨센서스, 알트와 리포트, 실적 오차, 점검 필요, 원문 대조 전) | 자료가 없는 항목 건너뜀<br>리포트 없음 빈 목록 |
+| `export_text(value_usd: object) -> str` | 달러 금액을 '1,234.5억 달러'로 | 값 없음·bool·NaN·무한대 '-' |
 | `[CLI: python backend.py --check-reports]`<br>`check_reports(data_dir: Path = DEFAULT_DATA_DIR, today: date \| None = None) -> dict` | load_reports 형식 검사 → 분기마다 앱과 같은 집계와 점검 → 파일 전체: 오늘 뒤 발간일, 표기만 다른 증권사 이름, 실적 발표 뒤 발간<br>반환 dict 6키 | 형식 오류, 파일 없음 예외 대신 ok False와 error<br>보조 파일(actuals, consensus)을 못 읽음 그 비교만 건너뛰고 warnings에<br>명령 종료 코드 형식 오류면 1, 통과면 0 |
 
 ### 모듈 (hynix_nowcast)

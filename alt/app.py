@@ -334,8 +334,19 @@ def render_consensus(result: dict | None) -> None:
     _show_consensus_band(view, result)
     window = _show_consensus_timeline(view, result)
     _show_quarter_track(result)
-    with st.expander(f"컨센서스 기록 ({window['start']}\\~{window['end']}, 이 분기가 FQ1인 기간)"):
+    with st.expander(_consensus_records_label(window)):
         st.dataframe(backend.consensus_display_table(backend.consensus_window_history(view, result)), hide_index=True)
+
+
+def _consensus_records_label(window: dict | None) -> str:
+    """컨센서스 기록 expander 제목을 만든다 (기간이 없거나 FQ1 전이면 None 대신 안내 문구)."""
+    start = window.get("start") if isinstance(window, dict) else None
+    end = window.get("end") if isinstance(window, dict) else None
+    if not start or not end:
+        return "컨센서스 기록 (기간 정보 없음)"
+    if start > end:
+        return "컨센서스 기록 (아직 FQ1 기간 전)"
+    return f"컨센서스 기록 ({start}\\~{end}, 이 분기가 FQ1인 기간)"
 
 
 def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
