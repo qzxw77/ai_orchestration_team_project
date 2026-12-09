@@ -225,6 +225,8 @@ def _past_relative_errors(
             if fill is None:
                 continue
             estimate_over_actual *= fill
+        if estimate_over_actual <= 0:
+            continue
         errors.append(1.0 / estimate_over_actual - 1.0)
     return errors
 
@@ -240,12 +242,15 @@ def _complete_monthly_exports(exports_df: pd.DataFrame | None) -> pd.Series | No
 
 
 def _fill_factor(monthly: pd.Series, quarter: str, months_available: int) -> float | None:
-    """분기 앞 months_available개월 수출로 채운 분기 수출 ÷ 실제 3개월 수출. 3개월이 다 없으면 None."""
+    """분기 앞 months_available개월 수출로 채운 분기 수출 ÷ 실제 3개월 수출. 3개월이 다 없거나 채운 수출이 0 이하면 None."""
     in_quarter = monthly.loc[[ym for ym in monthly.index if _quarter_of_ym(ym) == quarter]]
-    if len(in_quarter) != MONTHS_PER_QUARTER or float(in_quarter.sum()) <= 0:
+    total = float(in_quarter.sum())
+    if len(in_quarter) != MONTHS_PER_QUARTER or total <= 0:
         return None
     filled = float(in_quarter.iloc[:months_available].sum()) * MONTHS_PER_QUARTER / months_available
-    return filled / float(in_quarter.sum())
+    if filled <= 0:
+        return None
+    return filled / total
 
 
 def _quarter_of_ym(ym: str) -> str:
@@ -356,8 +361,13 @@ def detect_anomaly(exports_df: pd.DataFrame, target_ym: str, threshold: float = 
         12개월 전 합계가 0, 직전 12개월 전년동월비의 표준편차가 STD_EPSILON 미만(이때만 yoy_pct를 채운다).
 
     Raises:
-        TypeError: threshold가 숫자가 아닐 때 (호출 실수라 그대로 올린다).
+        TypeError: threshold가 bool이거나 숫자가 아닐 때 (호출 실수라 그대로 올린다).
+        ValueError: threshold가 NaN 또는 무한대일 때.
     """
+    if pd.api.types.is_bool(threshold) or not isinstance(threshold, (int, float)):
+        raise TypeError(f"threshold는 숫자여야 합니다: {threshold!r}")
+    if not math.isfinite(threshold):
+        raise ValueError(f"threshold는 유한한 숫자여야 합니다: {threshold!r}")
     if not _is_valid_ym(target_ym):
         return _insufficient_anomaly(target_ym)
     if not isinstance(exports_df, pd.DataFrame) or len(exports_df) == 0:
@@ -378,7 +388,7 @@ def detect_anomaly(exports_df: pd.DataFrame, target_ym: str, threshold: float = 
         return _insufficient_anomaly(target_ym, yoy_pct)
 
     z_score = float((yoy_pct - mean) / std)
-    is_anomaly = abs(z_score) > threshold
+    is_anomaly = bool(abs(z_score) > threshold)
     if not is_anomaly:
         reason = REASON_NORMAL
     else:
@@ -529,7 +539,7 @@ def _is_valid_number(value: object) -> bool:
     Returns:
         유효한 숫자면 True.
     """
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    return not pd.api.types.is_bool(value) and isinstance(value, (int, float)) and math.isfinite(value)
 
 
 # =============================================================================
@@ -624,6 +634,7 @@ def compare_actual(forecast: dict, actual: dict | None) -> dict:
         forecast.get("status") != FORECAST_STATUS_OK
         or not all(_is_valid_number(value) for value in (estimate, lower, upper))
         or estimate <= 0
+        or not lower <= estimate <= upper
     ):
         return result
     actual = actual if isinstance(actual, dict) else {}
@@ -731,7 +742,7 @@ def check_report_estimates(
             flags.append(["매출 추정 값 없음"])
             continue
         if previous is not None:
-            ratio = value / previous
+            ratio = round(value / previous, 9)
             if not REPORT_PREV_RATIO_MIN <= ratio <= REPORT_PREV_RATIO_MAX:
                 items.append(f"직전 분기 실적의 {ratio:.2f}배")
         matched = consensus[index] if index < len(consensus) else None

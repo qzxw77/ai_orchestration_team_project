@@ -51,7 +51,7 @@
    +- USE_MOCK → mock 응답 (규칙 기반, 비용 0원)
    +- 키 없음 → no_key (요청을 보내지 않음)
    +- RateLimit, Timeout, 5xx → 1초, 2초 기다리며 최대 3번
-   |     (retry-after는 최대 10초) → 그래도 실패
+   |     (retry-after는 0 이상 유한 숫자만 최대 10초, 음수·NaN은 지수 백오프) → 그래도 실패
    |     → rate_limit, timeout, server_error
    +- 인증, 권한, 모델명, 요청 형식, 연결 끊김 → 다시 시도하지 않음
    |     → auth, model_not_found, bad_request, connection
@@ -154,7 +154,7 @@
 | 9 | 기준 분기가 4개보다 적음 | estimate_revenue: insufficient_history | st.warning 안내 문장. LLM 1회(가이던스 추출만), 이력 저장 |
 | **LLM 호출 (그림 4-2): 10~17번은 모두 가이던스 비교를 '판단불가'로, 브리프를 문장 틀로 바꾸고 매출 숫자는 그대로 둔다** |  |  |  |
 | 10 | API 키가 없음 | _call_real: no_key (요청을 보내지 않음) | st.warning 키 확인 안내만 (다시 받기 버튼 없음) |
-| 11 | 요청이 몰림 (429, 레이트 리밋) | RateLimit → 1초, 2초 기다리며 최대 3번 시도 (retry-after는 최대 10초) → rate_limit | st.warning 안내와 'AI 브리프 다시 받기' 버튼 |
+| 11 | 요청이 몰림 (429, 레이트 리밋) | RateLimit → 1초, 2초 기다리며 최대 3번 시도 (retry-after는 0 이상 유한 숫자만 최대 10초, 음수·NaN은 지수 백오프로 대체) → rate_limit | st.warning 안내와 'AI 브리프 다시 받기' 버튼 |
 | 12 | 응답이 늦음 (요청당 20초 초과, 타임아웃) | Timeout → 최대 3번 시도 → timeout | 11번과 같음 |
 | 13 | 서버 오류 (5xx) | 5xx → 최대 3번 시도 → server_error | 11번과 같음 |
 | 14 | 네트워크 연결 끊김 | 다시 시도하지 않음 → connection | st.warning 인터넷 확인 안내와 다시 받기 버튼 |

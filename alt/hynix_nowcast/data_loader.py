@@ -15,6 +15,7 @@ import math
 import os
 import re
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -543,7 +544,7 @@ def _load_team_csv(
     """
     name = Path(filepath).name
     try:
-        raw = pd.read_csv(filepath, encoding="utf-8-sig", dtype=str, keep_default_na=False, skip_blank_lines=True)
+        raw = pd.read_csv(filepath, encoding="utf-8-sig", dtype=str, keep_default_na=False, skip_blank_lines=False)
     except UnicodeDecodeError:
         raise ValueError(f"{name} 인코딩 오류: UTF-8로 저장해 주세요 (엑셀은 'CSV UTF-8(쉼표로 분리)')") from None
     except pd.errors.EmptyDataError:
@@ -632,7 +633,25 @@ def load_fnguide_excel(filepath: str) -> pd.DataFrame:
     """
     if not Path(filepath).exists():
         raise FileNotFoundError(filepath)
-    raw = pd.read_excel(filepath, sheet_name=0, header=None)
+    excel_errors: tuple[type[BaseException], ...] = (ValueError, KeyError, EOFError, OSError, zipfile.BadZipFile, ET.ParseError)
+    try:
+        from openpyxl.utils.exceptions import InvalidFileException
+    except ImportError:
+        pass
+    else:
+        excel_errors = (*excel_errors, InvalidFileException)
+    try:
+        from lxml.etree import XMLSyntaxError
+    except ImportError:
+        pass
+    else:
+        excel_errors = (*excel_errors, XMLSyntaxError)
+    try:
+        raw = pd.read_excel(filepath, sheet_name=0, header=None)
+    except FileNotFoundError:
+        raise
+    except excel_errors:
+        raise ValueError("FnGuide 엑셀 형식 오류: 엑셀 파일을 읽을 수 없습니다") from None
     if raw.shape[0] <= FNGUIDE_HEADER_ROWS or raw.shape[1] < len(FNGUIDE_RAW_COLUMNS):
         raise ValueError("FnGuide 엑셀 형식 오류: 행이나 열이 부족합니다")
     periods = [str(value).strip() for value in raw.iloc[FNGUIDE_PERIOD_ROW, 1:5]]
@@ -648,8 +667,10 @@ def load_fnguide_excel(filepath: str) -> pd.DataFrame:
         raise ValueError(f"FnGuide 엑셀 형식 오류: 날짜가 아닌 칸 {bad}")
     table = pd.DataFrame({"date": dates.dt.strftime(DATE_FORMAT)})
     for column in FNGUIDE_RAW_COLUMNS[1:]:
+        has_bool = body[column].map(pd.api.types.is_bool)
         values = pd.to_numeric(body[column], errors="coerce")
-        if (values.isna() & body[column].notna()).any():
+        non_finite = values.notna() & ~values.map(lambda value: math.isfinite(float(value)))
+        if has_bool.any() or (values.isna() & body[column].notna()).any() or non_finite.any():
             raise ValueError(f"FnGuide 엑셀 형식 오류: {column.upper()} 열에 숫자가 아닌 칸이 있습니다")
         table[column] = values.astype("float64").to_numpy()
     if table["date"].duplicated().any():

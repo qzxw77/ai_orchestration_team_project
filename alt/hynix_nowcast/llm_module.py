@@ -5,7 +5,7 @@
 
 LLM 호출은 _call_llm 한 곳에서만 한다. .env의 USE_MOCK이 "false"이면 실제 Claude API를 부르고,
 그 밖에는(기본값 "true") 규칙 기반 mock이 응답한다. mock 응답의 문장에는 "[MOCK] "이 붙는다.
-모델은 .env의 LLM_MODEL 하나로 바꾼다 (개발: claude-haiku-5-5, 시연: claude-sonnet-4-6).
+모델은 .env의 LLM_MODEL 하나로 바꾼다 (개발: claude-haiku-5-5, 시연: claude-sonnet-5-5).
 지시문(prompts/ 폴더의 txt)은 system으로, 사용자 데이터는 <데이터> 구분자로 감싸 user 메시지로 보낸다.
 LLM은 숫자를 계산하지 않는다. JSON 해석, 허용값 검사, 숫자 검사는 mock과 실제 응답에 똑같이 적용한다.
 """
@@ -34,12 +34,12 @@ CLAUDE_MODEL_NAME = (os.getenv("LLM_MODEL") or DEFAULT_MODEL_NAME).strip()
 # JSON 응답(문장 3~5개, 가이던스 키 6개)에 충분한 출력 상한. 비용 상한 역할도 한다
 CLAUDE_MAX_TOKENS = 2000
 CLAUDE_TIMEOUT_SEC = 20.0
-# effort를 낮춰 적응형 사고에 쓰는 토큰을 줄인다. claude-haiku-5-5, claude-sonnet-4-6 모두 "low"를 받는다.
+# effort를 낮춰 적응형 사고에 쓰는 토큰을 줄인다. claude-haiku-5-5, claude-sonnet-5-5 모두 "low"를 받는다.
 # thinking, temperature, top_p는 모델마다 허용 여부가 달라 400이 나므로 보내지 않는다
 CLAUDE_EFFORT = "low"
-EFFORT_SUPPORTED_MODELS = ("claude-haiku-5-5", "claude-sonnet-4-6", "claude-sonnet-5-5", "claude-opus-5-5")
+EFFORT_SUPPORTED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
 # 재시도: RateLimit, Timeout, 5xx만 최대 3번 시도(대기 1초 -> 2초). 파싱 실패는 1번만 다시 요청한다.
-# 한 함수의 호출 상한 = 형식이 틀린 첫 응답 1번 + 재요청 3번 = 4번
+# 한 함수의 호출 상한 = 시도 3번 × 요청 2번(초기 1 + 파싱 재요청 1) = 최대 6번 (run_forecast 1회 최대 12번)
 CLAUDE_MAX_ATTEMPTS = 3
 RETRY_BASE_WAIT_SEC = 1.0
 RETRY_AFTER_MAX_SEC = 10.0
@@ -246,8 +246,14 @@ def _call_real(system_prompt: str, user_message: str) -> dict:
             _log_failure(exc, attempt)
             return _llm_result("", LLM_STATUS_UNKNOWN)
         usage = _log_usage(message)
-        # 적응형 사고가 켜진 모델은 응답이 thinking 블록으로 시작할 수 있어 content[0]이 아니라 text 블록을 골라 읽는다
-        text = "".join(getattr(block, "text", "") for block in message.content if getattr(block, "type", "") == "text")
+        # 적응형 사고가 켜진 모델은 응답이 thinking 블록으로 시작할 수 있어 content[0]이 아니라 text 블록을 골라 읽는다.
+        # text가 None이거나 content가 비어 있어도 TypeError가 밖으로 나가지 않게 문자열 블록만 이어 붙인다
+        blocks = getattr(message, "content", None) or ()
+        text = "".join(
+            block_text
+            for block in blocks
+            if getattr(block, "type", "") == "text" and isinstance((block_text := getattr(block, "text", None)), str)
+        )
         return _llm_result(text, LLM_STATUS_OK, usage)
     return _llm_result("", LLM_STATUS_UNKNOWN)
 
@@ -258,14 +264,19 @@ def _sleep(seconds: float) -> None:
 
 
 def _retry_wait_sec(exc: Exception, attempt: int) -> float:
-    """재시도 전 대기 시간. 지수 백오프(1초, 2초, ...)이며 RateLimit의 retry-after 헤더가 있으면 그 값(최대 10초)을 쓴다."""
+    """재시도 전 대기 시간. 지수 백오프(1초, 2초, ...)이며 RateLimit의 retry-after 헤더가 0 이상 유한 숫자면 그 값(최대 10초)을 쓴다."""
     wait = RETRY_BASE_WAIT_SEC * (2 ** (attempt - 1))
     headers = getattr(getattr(exc, "response", None), "headers", None)
-    retry_after = headers.get("retry-after") if headers is not None else None
-    try:
-        return min(float(retry_after), RETRY_AFTER_MAX_SEC) if retry_after is not None else wait
-    except ValueError:
+    retry_after = headers.get("retry-after") if hasattr(headers, "get") else None
+    if retry_after is None or isinstance(retry_after, bool):
         return wait
+    try:
+        parsed = float(retry_after)
+    except (ValueError, TypeError):
+        return wait
+    if not math.isfinite(parsed) or parsed < 0:
+        return wait
+    return min(parsed, RETRY_AFTER_MAX_SEC) + 0.0
 
 
 def _classify_error(exc: Exception) -> str:
