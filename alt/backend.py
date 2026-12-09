@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import logging
 import math
+import numbers
 import os
 import sys
 from datetime import date
@@ -448,9 +449,8 @@ def history_display_table(history: pd.DataFrame) -> pd.DataFrame:
         열이 분기, 실행일, 예상 매출, 하한, 상한(조 원), 직전 분기 대비, 적용 비율, 반영 개월, 상태인 새 DataFrame.
     """
     def trillion(value: object) -> str:
-        if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            return "-"
-        return _number_text(value / KRW_PER_TRILLION, 1)
+        number = _finite_float(value)
+        return _number_text(number / KRW_PER_TRILLION, 1) if number is not None else "-"
 
     return pd.DataFrame(
         {
@@ -996,9 +996,10 @@ def _range_text(lower: object, upper: object) -> str:
     """
     values = []
     for value in (lower, upper):
-        if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        number = _finite_float(value)
+        if number is None:
             return "-"
-        values.append(value / KRW_PER_TRILLION)
+        values.append(number / KRW_PER_TRILLION)
     return f"{values[0]:.1f}~{values[1]:.1f}조 원"
 
 
@@ -1059,12 +1060,11 @@ def export_conversion(forecast_result: dict | None) -> dict:
         return empty
     forecast = forecast_result.get("forecast") or {}
     quarterly = forecast_result.get("quarterly")
-    estimate, months = forecast.get("estimate_krw"), forecast.get("months_available")
+    estimate = _finite_float(forecast.get("estimate_krw"))
+    months = forecast.get("months_available")
     if (
         quarterly is None
-        or pd.api.types.is_bool(estimate)
-        or not isinstance(estimate, (int, float))
-        or not math.isfinite(estimate)
+        or estimate is None
         or estimate <= 0
         or pd.api.types.is_bool(months)
         or not isinstance(months, int)
@@ -1072,14 +1072,12 @@ def export_conversion(forecast_result: dict | None) -> dict:
     ):
         return empty
     row = quarterly.loc[quarterly["quarter"] == forecast.get("quarter")]
-    if len(row) == 0 or pd.isna(row["export_usd"].iloc[0]):
-        return empty
-    raw_export = float(row["export_usd"].iloc[0])
-    if not math.isfinite(raw_export) or raw_export <= 0:
+    raw_export = _finite_float(row["export_usd"].iloc[0]) if len(row) > 0 else None
+    if raw_export is None or raw_export <= 0:
         return empty
     quarter_export = raw_export * forecaster.MONTHS_PER_QUARTER / months
-    krw_per_export = float(estimate / quarter_export)
-    if not math.isfinite(krw_per_export) or krw_per_export <= 0:
+    krw_per_export = _finite_float(estimate / quarter_export)
+    if krw_per_export is None or krw_per_export <= 0:
         return empty
     return {
         "available": True,
@@ -1147,14 +1145,10 @@ def reports_display_table(
             _pct_text((revenue / value - 1) * 100) if value else "-"
             for revenue, value in zip(table["report_revenue_krw"], matched)
         ]
-    if (
-        not pd.api.types.is_bool(krw_per_export_usd)
-        and isinstance(krw_per_export_usd, (int, float))
-        and math.isfinite(krw_per_export_usd)
-        and krw_per_export_usd > 0
-    ):
+    factor = _finite_float(krw_per_export_usd)
+    if factor is not None and factor > 0:
         columns["수출 환산(억 달러)"] = table["report_revenue_krw"].map(
-            lambda value: _number_text(value / krw_per_export_usd / USD_PER_100M, 1)
+            lambda value: _number_text(value / factor / USD_PER_100M, 1)
         )
     if checks is not None and len(checks) == len(table) and any(checks):
         columns["점검"] = [", ".join(items) if items else "-" for items in checks]
@@ -1180,14 +1174,15 @@ def revenue_comparison_table(
     rows: list[dict] = []
 
     def add(kind: str, name: str, revenue: object, when: str) -> None:
-        if pd.api.types.is_bool(revenue) or not isinstance(revenue, (int, float)) or not math.isfinite(revenue):
+        number = _finite_float(revenue)
+        if number is None:
             return
         rows.append(
             {
                 "kind": kind,
                 "name": name,
-                "revenue_trillion": float(revenue) / KRW_PER_TRILLION,
-                "export_100m_usd": float(revenue) / factor / USD_PER_100M if factor else float("nan"),
+                "revenue_trillion": number / KRW_PER_TRILLION,
+                "export_100m_usd": number / factor / USD_PER_100M if factor else float("nan"),
                 "date": when,
             }
         )
@@ -1403,9 +1398,10 @@ def export_text(value_usd: object) -> str:
     Returns:
         "1,234.5억 달러" 또는 값이 없으면 "-".
     """
-    if pd.api.types.is_bool(value_usd) or not isinstance(value_usd, (int, float)) or not math.isfinite(value_usd):
+    number = _finite_float(value_usd)
+    if number is None:
         return "-"
-    return f"{value_usd / USD_PER_100M:,.1f}억 달러"
+    return f"{number / USD_PER_100M:,.1f}억 달러"
 
 
 def _consensus_as_of(history: pd.DataFrame, when: str) -> float | None:
@@ -1637,15 +1633,31 @@ def _latest_complete_ym(exports: pd.DataFrame, quarter: str) -> str | None:
 # =============================================================================
 # CLI
 # =============================================================================
+def _finite_float(value: object) -> float | None:
+    """bool(numpy.bool_ 포함)이 아닌 유한 실수를 파이썬 float로 바꾼다.
+
+    Returns:
+        유한한 float 값. 숫자가 아니거나 bool, NaN, 무한대이면 None.
+    """
+    if pd.api.types.is_bool(value) or not isinstance(value, numbers.Real):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _number_text(value: object, digits: int) -> str:
     """숫자를 천 단위 쉼표와 소수 digits자리로 표시한다 (지수 표기 1.06e+10 대신 십진수).
 
     Returns:
         "1,450.98" 같은 문자열. 숫자가 아니거나 bool, NaN, 무한대이면 "-".
     """
-    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    number = _finite_float(value)
+    if number is None:
         return "-"
-    return f"{value:,.{digits}f}"
+    return f"{number:,.{digits}f}"
 
 
 def _print_table(table: pd.DataFrame) -> None:
@@ -1667,9 +1679,10 @@ def _krw_text(value: object) -> str:
     Returns:
         "26.1조 원" 또는 값이 없으면 "-".
     """
-    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    number = _finite_float(value)
+    if number is None:
         return "-"
-    return f"{value / KRW_PER_TRILLION:.1f}조 원"
+    return f"{number / KRW_PER_TRILLION:.1f}조 원"
 
 
 def _pct_text(value: object) -> str:
@@ -1678,9 +1691,10 @@ def _pct_text(value: object) -> str:
     Returns:
         "+10.0%" 또는 값이 없으면 "-".
     """
-    if pd.api.types.is_bool(value) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    number = _finite_float(value)
+    if number is None:
         return "-"
-    text = f"{value:+.1f}%"
+    text = f"{number:+.1f}%"
     return "+0.0%" if text == "-0.0%" else text
 
 
