@@ -31,8 +31,8 @@ except FileNotFoundError:  # secrets.toml이 없으면(로컬) StreamlitSecretNo
 
 import backend  # noqa: E402
 
-st.set_page_config(page_title="알트(ALT) 수출 기업 매출 분석", layout="wide")
-st.title("알트(ALT): 수출 기업 매출 분석 종합 서비스")
+st.set_page_config(page_title="알트(ALT) 기업 매출 분석", layout="wide")
+st.title("알트(ALT): 기업 매출 분석 종합 서비스")
 st.caption("첫 사례: SK하이닉스 · 생산 거점 수출 통계로 분기 매출을 먼저 추정하고 컨센서스, 증권사 리포트와 한 화면에서 비교")
 st.caption(backend.DISCLAIMER)
 
@@ -265,7 +265,7 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
 
 
 # =============================================================================
-# E. 컨센서스 비교 (기능 1: FnGuide 분기 컨센서스)
+# E. 컨센서스 비교 (Must ②: FnGuide 분기 컨센서스)
 # =============================================================================
 _VERDICT_NOTES = {
     "상회 전망": "컨센서스 < 알트 예상 범위 하한 → 실제 매출이 컨센서스를 웃돌 가능성",
@@ -482,7 +482,7 @@ def _md_tilde(text: str) -> str:
 
 
 # =============================================================================
-# F. 리포트 종합 (기능 2: 조원이 정리해 올린 data/reports.csv)
+# F. 리포트 종합 (Must ③: 조원이 정리해 올린 data/reports.csv)
 # =============================================================================
 def render_reports(result: dict | None) -> None:
     """증권사 리포트 추정을 증권사별 최신 1건으로 모아 요약 지표, 핵심 정리, 비교 차트, 표로 보여 준다.
