@@ -279,6 +279,8 @@ def aggregate_quarterly(exports_df: pd.DataFrame, fx_df: pd.DataFrame, lag_month
     Raises:
         ValueError: "lag_months는 0 이상이어야 합니다"
     """
+    if pd.api.types.is_bool(lag_months) or not isinstance(lag_months, int):
+        raise ValueError("lag_months는 0 이상이어야 합니다 (정수만 허용)")
     if lag_months < 0:
         raise ValueError("lag_months는 0 이상이어야 합니다")
     if len(exports_df) == 0:
@@ -493,17 +495,26 @@ def select_consensus(consensus_df: pd.DataFrame, target_quarter: str, as_of: str
     if len(candidates) == 0:
         return result
     latest = candidates.sort_values("consensus_date", kind="stable").iloc[-1]
-    revenue = float(latest["consensus_revenue_krw"])
-    url = str(latest["source_url"]).strip()
+    raw_revenue = latest["consensus_revenue_krw"]
+    if pd.api.types.is_bool(raw_revenue):
+        return result
+    try:
+        revenue = float(raw_revenue)
+    except (TypeError, ValueError):
+        return result
+    if not math.isfinite(revenue):
+        return result
+    raw_url = latest["source_url"]
+    url = "" if pd.isna(raw_url) else str(raw_url).strip()
+    raw_source = latest["source"]
+    source = "" if pd.isna(raw_source) else str(raw_source)
     result.update(
         status=CONSENSUS_STATUS_OK,
-        consensus_revenue_krw=revenue if math.isfinite(revenue) else None,
+        consensus_revenue_krw=revenue,
         consensus_date=str(latest["consensus_date"]),
-        source=str(latest["source"]),
+        source=source,
         source_url=url or None,
     )
-    if result["consensus_revenue_krw"] is None:
-        result["status"] = CONSENSUS_STATUS_NONE
     return result
 
 
@@ -520,7 +531,9 @@ def select_reports(reports_df: pd.DataFrame, target_quarter: str, as_of: str) ->
     Raises:
         KeyError: load_reports를 거치지 않아 열이 없는 표.
     """
-    quarters, dates = reports_df["quarter"], reports_df["published_date"]  # 열이 없으면 KeyError
+    quarters, dates, _ = (
+        reports_df["quarter"], reports_df["published_date"], reports_df["broker"]
+    )  # 열이 없으면 KeyError
     if not _valid_select_inputs(target_quarter, as_of):
         return reports_df.iloc[0:0].copy()
     candidates = reports_df.loc[(quarters == target_quarter) & (dates <= as_of)]
