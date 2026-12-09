@@ -246,8 +246,14 @@ def _call_real(system_prompt: str, user_message: str) -> dict:
             _log_failure(exc, attempt)
             return _llm_result("", LLM_STATUS_UNKNOWN)
         usage = _log_usage(message)
-        # 적응형 사고가 켜진 모델은 응답이 thinking 블록으로 시작할 수 있어 content[0]이 아니라 text 블록을 골라 읽는다
-        text = "".join(getattr(block, "text", "") for block in message.content if getattr(block, "type", "") == "text")
+        # 적응형 사고가 켜진 모델은 응답이 thinking 블록으로 시작할 수 있어 content[0]이 아니라 text 블록을 골라 읽는다.
+        # text가 None이거나 content가 비어 있어도 TypeError가 밖으로 나가지 않게 문자열 블록만 이어 붙인다
+        blocks = getattr(message, "content", None) or ()
+        text = "".join(
+            block_text
+            for block in blocks
+            if getattr(block, "type", "") == "text" and isinstance((block_text := getattr(block, "text", None)), str)
+        )
         return _llm_result(text, LLM_STATUS_OK, usage)
     return _llm_result("", LLM_STATUS_UNKNOWN)
 
@@ -258,14 +264,19 @@ def _sleep(seconds: float) -> None:
 
 
 def _retry_wait_sec(exc: Exception, attempt: int) -> float:
-    """재시도 전 대기 시간. 지수 백오프(1초, 2초, ...)이며 RateLimit의 retry-after 헤더가 있으면 그 값(최대 10초)을 쓴다."""
+    """재시도 전 대기 시간. 지수 백오프(1초, 2초, ...)이며 RateLimit의 retry-after 헤더가 0 이상 유한 숫자면 그 값(최대 10초)을 쓴다."""
     wait = RETRY_BASE_WAIT_SEC * (2 ** (attempt - 1))
     headers = getattr(getattr(exc, "response", None), "headers", None)
-    retry_after = headers.get("retry-after") if headers is not None else None
-    try:
-        return min(float(retry_after), RETRY_AFTER_MAX_SEC) if retry_after is not None else wait
-    except ValueError:
+    retry_after = headers.get("retry-after") if hasattr(headers, "get") else None
+    if retry_after is None or isinstance(retry_after, bool):
         return wait
+    try:
+        parsed = float(retry_after)
+    except (ValueError, TypeError):
+        return wait
+    if not math.isfinite(parsed) or parsed < 0:
+        return wait
+    return min(parsed, RETRY_AFTER_MAX_SEC) + 0.0
 
 
 def _classify_error(exc: Exception) -> str:
