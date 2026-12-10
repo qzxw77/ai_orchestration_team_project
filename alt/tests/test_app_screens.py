@@ -79,10 +79,13 @@ def _dataframe_with(app, column):
 
 
 def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
-    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 저장소의 증권사별 최신 건과 '확인 전' 표시."""
+    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 저장소의 증권사별 최신 건.
+    '확인' 열은 원문 대조 전(checked_by 확인필요) 행이 있을 때만 생긴다."""
     repo_rows = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8").splitlines()[1:]
-    q4_brokers = {line.split(",")[1] for line in repo_rows if line.startswith("2026Q4,")}
+    q4_rows = [line for line in repo_rows if line.startswith("2026Q4,")]
+    q4_brokers = {line.split(",")[1] for line in q4_rows}
     n = len(q4_brokers)
+    q4_pending = any(line.rsplit(",", 1)[-1] == "확인필요" for line in q4_rows)
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
     assert {"② 컨센서스 비교", "③ 증권사 리포트 종합"} <= {header.value for header in app.subheader}
@@ -91,7 +94,8 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
     captions = "\n".join(caption.value for caption in app.caption)
     assert "자료 마지막 날 2026-11-18" in captions and f"증권사별 최신 추정 {n}건" in captions
     reports = _dataframe_with(app, "핵심 포인트")
-    assert len(reports) == n and set(reports["확인"]) == {"확인 전"}
+    assert len(reports) == n
+    assert ("확인" in reports.columns) == q4_pending  # 저장소 리포트는 모두 원문 대조 완료면 열 없음
     metrics = {metric.label: metric.value for metric in app.metric}
     assert metrics["리포트"] == f"{n}건" and metrics["판정"] in {"상회 전망", "부합", "하회 전망"}
     keys = [button.key for button in list(app.button) + list(app.sidebar.button)]
