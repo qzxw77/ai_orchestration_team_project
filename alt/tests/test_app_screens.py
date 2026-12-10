@@ -79,25 +79,34 @@ def _dataframe_with(app, column):
 
 
 def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
-    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 기존 5건과 '확인 전' 표시."""
+    """2026Q4: 컨센서스 그래프와 기록 표는 FQ1 기간(16일치), 리포트 구역은 저장소의 증권사별 최신 건.
+    '확인' 열은 원문 대조 전(checked_by 확인필요) 행이 있을 때만 생긴다."""
+    repo_rows = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8").splitlines()[1:]
+    q4_rows = [line for line in repo_rows if line.startswith("2026Q4,")]
+    q4_brokers = {line.split(",")[1] for line in q4_rows}
+    n = len(q4_brokers)
+    q4_pending = any(line.rsplit(",", 1)[-1] == "확인필요" for line in q4_rows)
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
     assert {"② 컨센서스 비교", "③ 증권사 리포트 종합"} <= {header.value for header in app.subheader}
     records = _dataframe_with(app, "기준일")
     assert len(records) == 16 and records["기준일"].iloc[0] == "2026-10-28"
     captions = "\n".join(caption.value for caption in app.caption)
-    assert "자료 마지막 날 2026-11-18" in captions and "증권사별 최신 추정 5건" in captions
+    assert "자료 마지막 날 2026-11-18" in captions and f"증권사별 최신 추정 {n}건" in captions
     reports = _dataframe_with(app, "핵심 포인트")
-    assert len(reports) == 5 and set(reports["확인"]) == {"확인 전"}
+    assert len(reports) == n
+    assert ("확인" in reports.columns) == q4_pending  # 저장소 리포트는 모두 원문 대조 완료면 열 없음
     metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["리포트"] == "5건" and metrics["판정"] in {"상회 전망", "부합", "하회 전망"}
+    assert metrics["리포트"] == f"{n}건" and metrics["판정"] in {"상회 전망", "부합", "하회 전망"}
     keys = [button.key for button in list(app.button) + list(app.sidebar.button)]
     assert "reports_collect_now" not in keys  # 자동 수집 버튼 없음 (수기 정리 방식)
 
 
 def test_ap02_past_quarter_with_uploaded_rows(tmp_path, monkeypatch):
     """다른 분기 행을 올리면 같은 화면이 그 분기로 동작한다 (발표 뒤 리포트 제외, 숫자 점검)."""
-    reports = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8") + MULTI_ROWS
+    # 저장소 reports.csv에서 2026Q3 행은 빼고 가상 행만 쓴다 (저장소에 실제 2026Q3 리포트가 늘어도 같은 결과)
+    repo_lines = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    reports = "".join(line for line in repo_lines if not line.startswith("2026Q3,")) + MULTI_ROWS
     app = _run_app(tmp_path, monkeypatch, reports_text=reports, quarter="2026Q3")
     assert not app.exception
     captions = "\n".join(caption.value for caption in app.caption)
