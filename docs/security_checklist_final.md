@@ -15,12 +15,12 @@
 | 2 | .env가 .gitignore에 등록되어 있고, 커밋 히스토리 전체에 .env 및 키 문자열이 존재하지 않는다 | ☑ | 2절, G절 명령, `test_sec2_*` | 재실행 캡처 |
 | 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b, 3-c |
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
-| 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ✖ | 5절, `test_sec5_*`, `test_upload_backend.py` | N2 설정, N5 |
+| 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ✖ | 5절, `test_sec5_*`, `test_upload_backend.py` | N5 |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
 | 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N3, N4 수정 |
 | 8 | 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 | ☑ | 8절, `test_sec8_*` 2개, `test_llm_module.py` | N1 운영 확인 |
 
-5번은 앱 코드의 검증은 모두 통과하지만, Streamlit 서버 업로드 상한(N2)이 기본값 200MB라 ✖로 둔다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
+5번은 앱 코드의 검증은 모두 통과하고 Streamlit 서버 업로드 상한(N2)도 5MB로 맞췄지만(2026-12-17), Codespaces 설정의 XSRF 보호 해제(N5)가 남아 ✖로 둔다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
 
 ---
 
@@ -37,7 +37,7 @@
 | ☑ 6-b | 브리프 검증에 마크다운 링크, 이미지, URL, HTML 태그 검사를 더해 `validation_failed`로 처리 (2026-12-17) | `llm_module.generate_brief_detail` 583행 | `test_sec6_brief_with_markdown_link_or_image_falls_back` | 이다현 16 |
 | ☑ 7-a | 예상하지 못한 예외를 실행 순서 구역 한 곳에서 잡아 일반 안내만 보이고 Traceback은 로그로만 남긴다. `test_app_screens.py` AP04와 `test_regression.py` RG32(`except Exception` 금지)에 이 한 곳을 예외로 반영 (2026-12-17) | `app.py` 실행 순서 구역 831~836행 | `test_sec7_unexpected_error_shows_generic_message_only` | 초안 |
 | ☑ 7-b | 업로드 오류 상자의 파일 이름과 원인 문장을 마크다운 이스케이프. 같은 파일 이름이 들어가는 '새로 반영된 자료 없음' 경고와 반영 행 수 캡션도 함께 (2026-12-17) | `app._show_upload_error` 146~154행, `app._md_plain` | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 이다현 16 보완 |
-| ✖ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
+| ☑ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` (2026-12-17) | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
 | ✖ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 | `backend.read_uploaded_csv` 317~318행 | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
 | ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
 | ✖ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행한다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`를 지운다 | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
@@ -135,10 +135,10 @@
 | 필수 열 | `preprocess.clean_exports` | 월, 지역, 수출금액 열이 없거나 형식이 틀리면 거절 (E2E-07) |
 | 처리 전 차단 | `app._show_upload_error` 후 `st.stop()` | 오류면 아래 구역을 그리지 않고 `data/exports.csv`에 저장하지 않는다 (`test_sec7_bad_upload_shows_cause_and_fix_only`가 저장 안 됨까지 확인) |
 | 팀이 쓰는 입력 | `data_loader.load_actuals`, `load_consensus`, `load_reports` | 열, 형식, 중복, 링크(http, https만), 기록자와 다른 확인자 규칙으로 검증한다 (`test_cs09_url_scheme`, `test_rp03_forbidden_columns`, `test_rp06_collects_errors` 등, 부록 B 12) |
-| ✖ N2 서버 업로드 상한 | `.streamlit/config.toml` 없음 | Streamlit 기본 `server.maxUploadSize`는 200MB다. 5MB 검사는 파일을 서버 메모리에 다 받은 뒤에 돈다. 설정 파일로 서버 상한을 5MB로 맞춘다 (`test_sec5_streamlit_upload_limit_matches_backend`) |
+| ☑ N2 서버 업로드 상한 | 저장소 루트 `.streamlit/config.toml` `[server] maxUploadSize = 5` | 조치 전에는 설정 파일이 없어 Streamlit 기본값 200MB였고, 5MB 검사는 파일을 서버 메모리에 다 받은 뒤에 돌았다. 지금은 서버 상한이 5MB라 더 큰 파일은 업로드 단계에서 거절된다 (`test_sec5_streamlit_upload_limit_matches_backend`, 2026-12-17) |
 | ✖ N5 Codespaces 설정 | `.devcontainer/devcontainer.json` | `--server.enableXsrfProtection false`로 예전 앱을 실행한다. 배포에는 영향이 없지만 Codespaces로 띄운 앱의 업로드 요청에 XSRF 검사가 꺼진다 (`test_sec5_devcontainer_keeps_xsrf_protection`) |
 
-- N2 설정 위치: Community Cloud는 저장소 루트에서 앱을 실행하므로 루트 `.streamlit/config.toml`에 둔다. 로컬에서 `alt/` 폴더로 들어가 `streamlit run app.py`로 실행하면 그 폴더의 `.streamlit/`을 읽으므로, 배포 후 업로드 창의 'Limit 5MB' 표시로 적용 여부를 확인한다.
+- N2 설정 위치: Community Cloud는 저장소 루트에서 앱을 실행하므로 루트 `.streamlit/config.toml`에 둔다. 로컬에서 `alt/` 폴더로 들어가 `streamlit run app.py`로 실행하면 그 폴더의 `.streamlit/`을 읽으므로, 배포 후 업로드 창의 'Limit 5MB' 표시로 적용 여부를 확인한다. 2026-12-17 Streamlit 설정 API로 확인한 값: 저장소 루트에서 실행하면 5 (이 파일), `alt/` 안에서 실행하면 200 (기본값).
 - 근거 캡처: 배포 URL에서 E2E-07, E2E-08 실행 화면 (5장 통합 테스트 기록)
 - 참고 (이다현 19번): 컨콜 파일(`data/transcripts/*.txt`)은 UTF-8 검사만 하고 길이 상한이 없다. 팀이 쓰는 파일이고 출력 2,000토큰과 호출 횟수 상한이 있어 F절 한계로 둔다.
 
@@ -214,7 +214,7 @@
 | 13주차 2 | git log --all 이력에 키, .env 없음 | 2 | ☑ |
 | 13주차 3 | 키 하드코딩 없음 | 1 | ☑ |
 | 13주차 4 | .env.example로 형식 공유 | 1, 3 | ☑ 값 비움. USE_MOCK 기본값은 3-c |
-| 13주차 5 | 업로드 형식, 필수 열, 용량 검증 | 5 | ☑ (서버 상한은 N2) |
+| 13주차 5 | 업로드 형식, 필수 열, 용량 검증 | 5 | ☑ (서버 상한 N2도 ☑) |
 | 13주차 6 | 인젝션 방어 문구와 구분자 | 6 | ☑ 6-a |
 | 13주차 7 | LLM 응답 검증 | 6 | ☑ 6-b |
 | 13주차 8 | RateLimit, Timeout, 파싱 실패 처리 | 8, 7 | ☑ |
@@ -231,7 +231,7 @@
 | 이다현 19 | 컨콜 파일 길이 상한 | 5 | F절 한계 |
 | 이다현 20 | 커밋 작성자 이메일 공개 | 4 | ☐ 4-e |
 | 신규 N1 | 공개 URL의 LLM 호출 비용 | 8 | ☐ |
-| 신규 N2 | Streamlit 서버 업로드 상한 200MB | 5 | ✖ |
+| 신규 N2 | Streamlit 서버 업로드 상한 200MB | 5 | ☑ |
 | 신규 N3 | CSV 형식 오류에 pandas 원문 | 7 | ✖ |
 | 신규 N4 | LLM 안내에 내부 설정 이름 | 7 | ✖ |
 | 신규 N5 | Codespaces 설정의 XSRF 보호 해제 | 5 | ✖ |
@@ -310,7 +310,7 @@
 | 4 | `test_sec4_report_pdfs_are_ignored` | `alt/reports_pdf/`의 파일이 무시됨 | 4-c (2026-12-17 조치, xfail 삭제) |
 | 5 | `test_sec5_wrong_content_with_csv_name_is_rejected` (3개) | 그림, 엑셀, 이진 파일을 `.csv`로 올리면 원인이 적힌 ValueError | |
 | 5 | `test_sec5_app_has_no_free_text_input` | 글자 입력 위젯 없음 | |
-| 5 | `test_sec5_streamlit_upload_limit_matches_backend` | 신규. 루트 `.streamlit/config.toml`이 있고 `server.maxUploadSize`가 `MAX_UPLOAD_BYTES`(5MB) 이하 | xfail N2 |
+| 5 | `test_sec5_streamlit_upload_limit_matches_backend` | 신규. 루트 `.streamlit/config.toml`이 있고 `server.maxUploadSize`가 `MAX_UPLOAD_BYTES`(5MB) 이하 | N2 (2026-12-17 조치, xfail 삭제) |
 | 5 | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규. `devcontainer.json`이 `enableXsrfProtection false`를 쓰지 않고 `alt/app.py`를 실행 | xfail N5 |
 | 6 | `test_sec6_instructions_in_system_and_data_inside_one_delimiter_block` | 역할 분리, 방어 문구, 구분자 한 쌍, 한 겹 탈출 차단 | |
 | 6 | `test_sec6_nested_delimiter_cannot_close_the_data_block` | 겹친 태그를 넣어도 여는 태그, 닫는 태그가 1개씩 | 6-a (2026-12-17 조치, xfail 삭제) |

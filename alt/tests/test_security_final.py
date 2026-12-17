@@ -525,8 +525,6 @@ def test_sec5_app_has_no_free_text_input():
     assert re.findall(r"\.(?:text_input|text_area|chat_input)\(", app_text) == []
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-17, N2): 저장소 루트에 .streamlit/config.toml이 없어 Streamlit 서버 업로드 "
-                                       "상한이 기본값 200MB다. [server] maxUploadSize = 5를 둔 뒤 이 표시를 지운다")
 def test_sec5_streamlit_upload_limit_matches_backend(git_repo):
     """Streamlit 서버 업로드 상한(MB)이 앱 상한 MAX_UPLOAD_BYTES(5MB) 이하라서, 큰 파일을 서버 메모리에 다 받기 전에 거절한다.
 
