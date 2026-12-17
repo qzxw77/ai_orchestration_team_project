@@ -55,7 +55,7 @@
 | I-2 | `requirements.txt`에 앱이 import하는 외부 패키지가 모두 있고 모든 줄이 `==`로 버전 고정됨 | `test_int2_requirements_pinned_and_cover_imports` | ☑ |
 | I-3 | 저장소 최상위 `README.md`에 앱 소개, 실행 방법, 팀원 역할, 배포 URL이 있음 | `test_int3_root_readme_has_required_sections` | ☐ |
 | I-4 | Git 커밋 히스토리가 squash·재작성 없이 보존됨 (커밋 100개 이상, PR 병합 커밋 10개 이상, 작성자 4명 이상) | `test_int4_git_history_and_pr_merges_are_preserved`, `git log --merges --oneline` | ☑ |
-| I-5 | GitHub PR 이력(병합된 PR 목록과 리뷰 기록)이 그대로 남아 있음 | GitHub 저장소 Pull requests > Closed 화면 캡처 | ☐ |
+| I-5 | GitHub PR 이력(병합된 PR 목록과 리뷰 기록)이 그대로 남아 있음 | GitHub 저장소 Pull requests > Closed 29개 (모두 병합, 병합 없이 닫은 PR 0개, 2026-12-17), [PR 상세 캡처](images/integrity/I5_pr_detail.png) | ☑ |
 | I-6 | pytest 전체 통과 캡처가 `docs/`에 있음 | `test_int6_pytest_capture_in_docs`, `docs/images/security/36_pytest_all_pass.png` | ☑ |
 | I-7 | 통합 테스트 시나리오 E2E-01~12 실행 기록 전 건(실행일, 실행 환경, 실제 결과, Pass/Fail, 조치)이 `docs/`에 있음 | `test_int7_e2e_results_cover_all_scenarios`, `docs/integration_test_results.md` | ☐ |
 | I-8 | 교차 테스트 이슈(#30~#36) 목록과 이슈별 조치 내용(또는 미조치 사유)이 `docs/`에 있음 | `test_int8_cross_test_issues_have_actions`, `docs/cross_test_issues.md` | ☐ |
