@@ -826,11 +826,26 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 
 
 # =============================================================================
-# 실행 순서 (담당: 강민규). 기능 담당은 자기 구역 호출 한 줄만 더한다 (A → B → E → F → C → D)
+# 실행 순서 (담당: 강민규). 기능 담당은 자기 구역 호출 한 줄만 try 안에 더한다 (A → B → E → F → C → D)
+# 예상하지 못한 예외(코드 실수)는 여기 한 곳에서만 잡는다 (보안 체크리스트 7-a). 화면에는 일반 안내만 보이고
+# Traceback은 로그(로컬 터미널, Cloud 로그)에만 남긴다. Community Cloud는 showErrorDetails를 고정해 설정으로는 숨길 수 없다.
+# st.stop(), st.rerun()은 Exception이 아닌 BaseException을 상속하므로 이 처리에 걸리지 않는다.
+# 각 구역의 예상한 오류(ValueError, FileNotFoundError)는 지금처럼 구역 안에서 원인과 고치는 방법을 보여 준다.
 # =============================================================================
-upload = load_upload()
-result = render_forecast(upload)
-render_consensus(result)
-render_reports(result)
-render_exports(upload)
-render_details(upload, result)
+try:
+    upload = load_upload()
+    result = render_forecast(upload)
+    render_consensus(result)
+    render_reports(result)
+    render_exports(upload)
+    render_details(upload, result)
+except Exception:  # 이 한 곳만 허용 (test_app_screens.py AP04)
+    import logging  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
+
+    logging.getLogger("alt.app").exception("화면을 그리는 중 예상하지 못한 오류")
+    st.error(
+        "**예상하지 못한 오류로 화면 표시 중단**\n\n"
+        "- 페이지 새로고침 후 다시 시도 필요\n"
+        "- 계속되면 관리자에게 알림 (자세한 원인은 서버 로그에만 기록)",
+        icon="🚫",
+    )

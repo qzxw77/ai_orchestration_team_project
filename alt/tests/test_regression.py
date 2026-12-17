@@ -766,13 +766,20 @@ def test_rg31_app_consensus_records_label_guards_none_window():
 
 
 def test_rg32_backend_and_app_keep_static_rules():
-    """backend.py와 app.py는 except Exception 미사용, app.py는 pandas·use_container_width 미사용 규칙을 지킨다."""
+    """backend.py와 app.py는 except Exception 미사용, app.py는 pandas·use_container_width 미사용 규칙을 지킨다.
+
+    예외: app.py 실행 순서 구역을 감싼 최상위 try 한 곳 (보안 체크리스트 7-a, 판정은 test_app_screens.py AP04와 같음).
+    """
+    from test_app_screens import _run_order_guard_handlers
+
     alt_dir = Path(backend.__file__).resolve().parent
+    allowed = _run_order_guard_handlers(alt_dir / "app.py")
+    assert len(allowed) == 1, allowed
     for name in ("backend.py", "app.py"):
         text = (alt_dir / name).read_text(encoding="utf-8")
         tree = ast.parse(text)
         for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler):
+            if isinstance(node, ast.ExceptHandler) and f"{name}:{node.lineno}" not in allowed:
                 handler_name = "(bare)" if node.type is None else getattr(node.type, "id", "")
                 assert handler_name not in {"Exception", "BaseException", "(bare)"}, f"{name}:{node.lineno}"
             if name == "app.py":

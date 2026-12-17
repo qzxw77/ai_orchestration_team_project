@@ -139,10 +139,33 @@ def _broad_handlers(path):
     return found
 
 
+def _run_order_guard_handlers(path):
+    """app.py 맨 아래 실행 순서를 감싼 최상위 try의 except Exception (보안 체크리스트 7-a로 허용한 한 곳).
+
+    최상위 try여야 하고, try 본문이 load_upload() 호출로 시작해야 한다. 처리부는 다시 raise하지 않는다.
+    """
+    allowed = []
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:  # 모듈 최상위 문장만 본다
+        if not isinstance(node, ast.Try) or not node.body:
+            continue
+        first = node.body[0]
+        call = getattr(first, "value", None)
+        if not (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "load_upload"):
+            continue
+        for handler in node.handlers:
+            if getattr(handler.type, "id", "") == "Exception" and not any(
+                isinstance(sub, ast.Raise) for sub in ast.walk(handler)
+            ):
+                allowed.append(f"{path.name}:{handler.lineno}")
+    return allowed
+
+
 def test_ap04_static_rules():
-    """except Exception 없음, use_container_width 없음, 자동 수집 코드와 PDF 의존성 없음."""
+    """except Exception 없음(실행 순서 구역 한 곳만 예외), use_container_width 없음, 자동 수집 코드와 PDF 의존성 없음."""
     paths = [ALT_DIR / "app.py", ALT_DIR / "backend.py", *sorted((ALT_DIR / "hynix_nowcast").glob("*.py"))]
-    assert [hit for path in paths for hit in _broad_handlers(path)] == []
+    allowed = _run_order_guard_handlers(ALT_DIR / "app.py")
+    assert len(allowed) == 1, f"실행 순서 구역의 except Exception은 정확히 한 곳이어야 한다: {allowed}"
+    assert [hit for path in paths for hit in _broad_handlers(path) if hit not in allowed] == []
     app_text = (ALT_DIR / "app.py").read_text(encoding="utf-8")
     assert "use_container_width" not in app_text
     for removed in ("collect_reports_now", "llm_connection_status", "collect_status", "report_collector"):

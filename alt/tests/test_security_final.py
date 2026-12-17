@@ -759,9 +759,6 @@ backend.run_forecast = _broken_run_forecast
 """
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-08): 예상하지 못한 예외(코드 실수)를 잡지 않아 Traceback이 그려진다. "
-                                       "Community Cloud는 showErrorDetails를 false(=stacktrace)로 고정해 config.toml로 숨길 수 "
-                                       "없으므로 app.py에서 일반 안내로 바꾼 뒤 이 표시를 지운다")
 def test_sec7_unexpected_error_shows_generic_message_only(tmp_path, monkeypatch):
     """예상하지 못한 예외가 나도 화면에는 일반 안내만 있고 Traceback과 경로는 콘솔(관리자 로그)에만 남는다."""
     with _app_session(tmp_path, monkeypatch, prelude=BROKEN_FORECAST_PRELUDE) as s:
