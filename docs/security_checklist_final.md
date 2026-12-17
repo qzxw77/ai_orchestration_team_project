@@ -13,7 +13,7 @@
 |---|---|---|---|---|
 | 1 | API 키가 코드, 노트북, 로그 출력 어디에도 하드코딩되어 있지 않다 | ☑ | 1절, `test_sec1_*` 5개 | 캡처 |
 | 2 | .env가 .gitignore에 등록되어 있고, 커밋 히스토리 전체에 .env 및 키 문자열이 존재하지 않는다 | ☑ | 2절, G절 명령, `test_sec2_*` | 재실행 캡처 |
-| 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b, 3-c |
+| 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b |
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ☑ | 5절, `test_sec5_*`, `test_upload_backend.py` | 배포 캡처 (E2E-07, E2E-08, 업로드 창 'Limit 5MB') |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
@@ -43,7 +43,7 @@
 | ☑ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행했다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`, `--server.enableCORS false`를 지웠다. 설치도 `alt/requirements.txt`(고정 버전)로 바꿨다 (2026-12-17) | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
 | ☑ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
 | 선택 4-h | 확인자, 기록자 열의 ID 형식을 로더에서도 검사한다 (한글 실명 거부). 지금도 `test_sec4_person_columns_hold_ids_not_names`가 커밋된 데이터를 PR마다 검사한다 | `data_loader.load_consensus` 464행, `load_reports` 494행 | CS08 옆 실명 거부 테스트 | 이다현 17 보완 |
-| 팀 결정 3-c | `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. `true`로 되돌릴지 정하고, 삭제된 기능인 '리포트 수집' 주석을 정리한다 | `alt/.env.example` | 파일 확인 | 이다현 13 |
+| ☑ 결정 3-c | `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. **결정 (2026-12-17): `false` 유지.** 15주차는 실제 키로 동작을 확인하는 단계(6-c, C절 요청 사본, 배포 E2E)이고, 배포는 Secrets 값을 쓰므로 영향이 없다. 대신 주석에 과금된다는 점과 mock으로 바꾸는 방법을 적고, 삭제된 기능인 '리포트 수집' 주석을 지웠다 | `alt/.env.example` | 파일 확인 | 이다현 13 |
 
 ### (2) 팀 확인, 캡처
 
@@ -108,7 +108,7 @@
 | ☐ 3-b 다른 주입 경로 | `feat/export-company-consensus-reports` 브랜치 (이다현 14번) | 관리자 확인 남음 | 키 값은 없다. 다만 workflow가 `secrets.ANTHROPIC_API_KEY`를 쓰고 `alt/REPORT_COLLECT.md`가 Actions Secret 등록을 안내한다. 자동 수집은 삭제된 기능이다 |
 
 - 강의 3.6절은 코드에서 `st.secrets["ANTHROPIC_API_KEY"]` 한 가지로만 접근하라고 한다. 알트는 모듈과 CLI(`backend.py`, `convert_fnguide.py`)가 Streamlit 없이 돌아야 하므로(이들은 `streamlit`을 import하지 않음), 진입점 `app.py` 한 곳에서만 `st.secrets`를 읽어 환경 변수로 넘기고 모듈은 `os.getenv`로 읽는다. 배포본에는 `.env`가 없으므로(1, 2번) 배포 환경의 키 출처는 Secrets 하나다.
-- 3-c (이다현 13번): `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. 13주차 4번 근거는 `true`였다. 키 노출과는 별개라 팀 결정으로 남긴다. 배포는 Secrets 값을 쓰므로 영향이 없다.
+- 3-c (이다현 13번): `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. 13주차 4번 근거는 `true`였다. 키 노출과는 별개다. **결정 (2026-12-17): `false` 유지.** 15주차는 실제 키로 동작을 확인하는 단계이고, 배포는 Secrets 값을 쓰므로 영향이 없다. 13주차 근거와 달라진 대신 `.env.example` 주석에 '본인 키로 과금됨, 비용 없이 쓰려면 true'를 적었다. 앱 코드의 기본값(`.env`에 값이 없을 때)은 지금도 mock이다 (`llm_module.USE_MOCK`).
 
 ## 4. 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 ☐
 
@@ -213,7 +213,7 @@
 | 13주차 1 | .env가 .gitignore에 있고 git status에 없음 | 2 | ☑ |
 | 13주차 2 | git log --all 이력에 키, .env 없음 | 2 | ☑ |
 | 13주차 3 | 키 하드코딩 없음 | 1 | ☑ |
-| 13주차 4 | .env.example로 형식 공유 | 1, 3 | ☑ 값 비움. USE_MOCK 기본값은 3-c |
+| 13주차 4 | .env.example로 형식 공유 | 1, 3 | ☑ 값 비움. USE_MOCK 견본 값은 13주차 `true`에서 `false`로 바뀜 (3-c 결정, 주석으로 과금 안내) |
 | 13주차 5 | 업로드 형식, 필수 열, 용량 검증 | 5 | ☑ (서버 상한 N2도 ☑) |
 | 13주차 6 | 인젝션 방어 문구와 구분자 | 6 | ☑ 6-a |
 | 13주차 7 | LLM 응답 검증 | 6 | ☑ 6-b |
@@ -222,7 +222,7 @@
 | 부록 B 10 | 리포트 원문 재배포와 개인 정보 | 4 | ☑ 4-c (금지 열 거부는 ☑, `test_rp03_forbidden_columns`) |
 | 부록 B 11 | 사람이나 AI가 숫자를 잘못 옮김 | 보안 밖 | 이 문서에서 제외 (정확성 항목) |
 | 부록 B 12 | 링크로 들어오는 위험 (javascript: 등) | 5 | ☑ http, https만 허용 |
-| 이다현 13 | .env.example 기본값이 과금 쪽 | 3 | 3-c 팀 결정 |
+| 이다현 13 | .env.example 기본값이 과금 쪽 | 3 | ☑ 3-c `false` 유지 결정, 주석 보완 |
 | 이다현 14 | 자동 수집 브랜치의 Secrets 안내 | 3 | ☐ 3-b |
 | 이다현 15 | 겹친 구분자 탈출 | 6 | ☑ 6-a |
 | 이다현 16 | 브리프 마크다운 링크, 이미지 / 업로드 오류 상자 마크다운 | 6, 7 | ☑ 6-b, ☑ 7-b |
@@ -409,5 +409,5 @@ git log --all --format='%ae' | sort -u | sed -E 's/^[^@]+@/***@/' | sort | uniq 
 |---|---|---|---|
 | 1~8번 최종 마킹 | G절 명령, D절 (2) 1~3번 재실행과 캡처 | | |
 | ✖ 조치 확인 | 4-c, 4-g, 6-a, 6-b, 7-a, 7-b, N2~N5 수정 커밋과 xfail 표시 삭제 | | |
-| ☐ 팀 확인 | 3-a, 3-b, 3-c, 4-d, 4-e, 4-j, 6-c, 6-d, N1 | | |
+| ☐ 팀 확인 | 3-a, 3-b, 4-d, 4-e, 4-j, 6-c, 6-d, N1 | | |
 | PII 2인 교차 확인 | C절 대상 7종 | | |
