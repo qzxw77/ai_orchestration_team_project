@@ -170,10 +170,18 @@ def _build_system_prompt(instructions: str) -> str:
 def _build_user_message(marker: str, data: str) -> str:
     """표시 줄과 구분자로 사용자 데이터를 감싼다. 데이터 안의 구분자 문자열은 지워 구분자 탈출을 막는다.
 
+    한 번만 지우면 "</데</데이터>이터>"처럼 겹쳐 쓴 태그가 지운 뒤 진짜 구분자로 남으므로,
+    지워도 바뀌는 것이 없을 때까지 반복한다 (보안 체크리스트 6-a).
+
     Returns:
         "[표시]\\n<데이터>\\n...\\n</데이터>" 형식 문자열.
     """
-    safe_data = data.replace(DATA_OPEN_TAG, "").replace(DATA_CLOSE_TAG, "")
+    safe_data = data
+    while True:
+        cleaned = safe_data.replace(DATA_OPEN_TAG, "").replace(DATA_CLOSE_TAG, "")
+        if cleaned == safe_data:
+            break
+        safe_data = cleaned
     return f"{marker}\n{DATA_OPEN_TAG}\n{safe_data}\n{DATA_CLOSE_TAG}"
 
 
