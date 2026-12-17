@@ -49,7 +49,7 @@ README_REQUIRED = {
 }
 # I-7: 5장 E2E 시나리오 전 건
 E2E_IDS = tuple(f"E2E-{n:02d}" for n in range(1, 13))
-E2E_RESULTS = DOCS_DIR / "integration_test_results.md"
+E2E_RESULTS = DOCS_DIR / "security_checklist_final.md"  # 무결성 파트의 '통합 테스트 시나리오 실행 기록' 표
 # I-8: 교차 테스트로 접수된 이슈 (2026-12-17 GitHub 이슈 목록 기준, 33·34는 35와 같은 제안)
 CROSS_TEST_ISSUES = (30, 31, 32, 33, 34, 35, 36)
 CROSS_TEST_DOC = DOCS_DIR / "security_checklist_final.md"  # 무결성 파트의 '교차 테스트 이슈와 조치 내역' 표
@@ -187,10 +187,9 @@ def test_int6_pytest_capture_in_docs():
     assert captures, "docs/ 아래에 pytest 전체 통과 캡처(*pytest*all_pass*.png)가 없음"
 
 
-@pytest.mark.xfail(strict=True, reason="I-7: docs/integration_test_results.md(E2E 실행 기록)가 아직 없다")
 def test_int7_e2e_results_cover_all_scenarios():
     """E2E-01~12 모두 실행 기록이 있다: 실제 결과가 비어 있지 않고 판정은 Pass/Fail, Fail이면 조치가 있다."""
-    assert E2E_RESULTS.is_file(), "docs/integration_test_results.md 없음"
+    assert E2E_RESULTS.is_file(), "docs/security_checklist_final.md 없음"
     rows = {row[0]: row for row in _md_table_rows(E2E_RESULTS.read_text(encoding="utf-8")) if row[0] in E2E_IDS}
     assert sorted(set(E2E_IDS) - set(rows)) == [], "실행 기록이 없는 시나리오"
     problems = {}

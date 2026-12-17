@@ -57,7 +57,7 @@
 | I-4 | Git 커밋 히스토리가 squash·재작성 없이 보존됨 (커밋 100개 이상, PR 병합 커밋 10개 이상, 작성자 4명 이상) | `test_int4_git_history_and_pr_merges_are_preserved`, `git log --merges --oneline` | ☑ |
 | I-5 | GitHub PR 이력(병합된 PR 목록과 리뷰 기록)이 그대로 남아 있음 | GitHub 저장소 Pull requests > Closed 29개 (모두 병합, 병합 없이 닫은 PR 0개, 2026-12-17), [PR 상세 캡처](images/integrity/I5_pr_detail.png) | ☑ |
 | I-6 | pytest 전체 통과 캡처가 `docs/`에 있음 | `test_int6_pytest_capture_in_docs`, `docs/images/security/36_pytest_all_pass.png` | ☑ |
-| I-7 | 통합 테스트 시나리오 E2E-01~12 실행 기록 전 건(실행일, 실행 환경, 실제 결과, Pass/Fail, 조치)이 `docs/`에 있음 | `test_int7_e2e_results_cover_all_scenarios`, `docs/integration_test_results.md` | ☐ |
+| I-7 | 통합 테스트 시나리오 E2E-01~12 실행 기록 전 건(실행일, 실행 환경, 실제 결과, Pass/Fail, 조치)이 `docs/`에 있음 | `test_int7_e2e_results_cover_all_scenarios`, 아래 '통합 테스트 시나리오 실행 기록' 표 | ☑ |
 | I-8 | 교차 테스트 이슈(#30~#36) 목록과 이슈별 조치 내용(또는 미조치 사유)이 `docs/`에 있음 | `test_int8_cross_test_issues_have_actions`, 아래 '교차 테스트 이슈와 조치 내역' 표 | ☑ |
 | I-9 | `docs/` 문서의 상대 링크와 캡처 이미지가 모두 실제 파일을 가리킴 | `test_int9_docs_links_resolve` | ☑ |
 
@@ -72,3 +72,22 @@
 | [#34](https://github.com/qzxw77/ai_orchestration_team_project/issues/34) | CSV 필수 열 누락 시 오류 메시지 개선 제안 | Minor | #35와 같은 제안의 중복 이슈다. 작성자가 닫고 #35로 다시 올렸다 | 중복으로 닫힘 (#35에서 처리) |
 | [#35](https://github.com/qzxw77/ai_orchestration_team_project/issues/35) | CSV 필수 열 누락 시 오류 메시지 개선 제안 | Minor | 필수 열이 빠진 파일은 정상적으로 거부하고 저장하지 않는다. 오류 상자 아래 '고치는 방법'에 원자료 열 이름(`priodTitle`, `sggNm`, `expUsdAmt`)을 함께 안내한다. 원인 줄의 내부 이름 `export_usd`를 원자료 이름으로 바꾸는 것은 함수 명세(3장)와 테스트를 함께 바꿔야 해 다음 개선 과제로 남긴다 | 미조치 (대체 안내 있음) |
 | [#36](https://github.com/qzxw77/ai_orchestration_team_project/issues/36) | 일부 그래프 전달 방식 개선 제안 | Minor | 같은 날 발간된 리포트가 많아 증권사 이름이 겹친다. 증권사별 값은 그래프 아래 표에 모두 있어 확인할 수 있다. 라벨 겹침 정리는 다음 개선 과제로 남긴다 | 미조치 (대체 확인 수단 있음) |
+
+## 통합 테스트 시나리오 실행 기록 (I-7)
+
+기대 결과는 `docs/알트ALT_5장_통합테스트시나리오.md`를 따른다.
+
+| ID | 실행일 | 실행 환경 | 실제 결과 | 판정 | 조치 |
+|---|---|---|---|---|---|
+| E2E-01 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 제목, 투자 권유 아님 안내, 업로드 안내(파일당 5MB), 예시 파일 위치가 보이고 사이드바에는 안내만 있음 | Pass | 없음 |
+| E2E-02 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | `exports_normal.csv` 업로드 2.7초 만에 '953행 중 68행 반영'. 대상 분기 2026Q4~2024Q1 12개. ① 120.6조 원, 범위 99.1~142.2조, +15.3%, 반영 1개월, 이상치 정상, 가이던스 판단불가. 툴팁 '80 ÷ 2 × 3 = 120억 달러'. 원본 953행, 정제 68행 | Pass | 없음 |
+| E2E-03 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 컨센서스 127.4조 원(11/18), 차이 -5.3%, 부합. 근거 줄, 범위 폭 35.7%p, 출처 줄 표시. 사후 검증 6/14 분기, 적중 3, 기준선 3 | Pass | 없음 |
+| E2E-04 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 리포트 11건, 평균 130.2조 원, 최저~최고 125.4~147.1조(유안타 최고, 대신 최저), 알트 대비 -7.3%. 그래프와 표 표시. 5장 기대값(5건, 130.6조)과 건수가 다른 것은 `data/reports.csv`에 리포트가 추가됐기 때문이며 화면 동작은 시나리오대로임 | Pass | 5장 E2E-04 기대값을 현재 리포트 11건 기준으로 갱신 필요 |
+| E2E-05 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 차트 기간 12 → '2025-11 ~ 2026-10, 실제 12개 월', 36 → '2024-01 ~ 2026-10, 실제 34개 월'. 청주시 제거 시 이천시만, 둘 다 제거 시 '지역 1개 이상' 안내, 복원 정상. 지표와 브리프는 바뀌지 않음 | Pass | 없음 |
+| E2E-06 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 2026Q3 104.4조(컨센 98.2, 부합, 실적 104.6 범위 안), 2026Q1 41.5조(컨센 51.9, 하회 전망, 실적 52.6 범위 위), 2025Q2 25.6조(컨센 20.7, 상회 전망, 실적 22.2 범위 아래), 2024Q1 추정 불가·판정 불가 안내, 2026Q4로 돌아오면 같은 값. 2026Q3 리포트는 5장 기대(미등록)와 달리 12건 표시(리포트 추가 반영) | Pass | 5장 E2E-06 ③ 기대값을 현재 리포트 기준으로 갱신 필요 |
+| E2E-07 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | '처리 실패' 상자, 원인 '필수 열 누락: export_usd (원자료 열: …)', 고치는 방법, 저장하지 않음 안내. Traceback 없음, 이전 결과 유지 | Pass | 원인 줄 열 이름 개선은 #35 (I-8 표) |
+| E2E-08 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | (a) 5MB 초과 파일은 업로더가 'File must be 5.0MB or smaller.'로 막고 이전 자료 유지 (b) 빈 파일 '빈 파일: 파일에 내용이 없습니다.' (c) xlsx를 csv로 바꾼 파일 '인코딩 오류' 안내. 모두 저장하지 않음, Traceback 없음 | Pass | (a)는 업로드 한도를 `.streamlit/config.toml`로 옮긴 뒤 Streamlit 기본 문구가 뜨므로 5장 기대 문구 갱신 필요 |
+| E2E-09 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | (a) 헤더만 있는 파일: '새로 반영된 자료 없음', 이전에 저장된 자료 기준 안내, 반영 0행, ① 120.6조 유지 (b) cp949 파일: 953행 중 68행 반영, 새로 추가 0, 기존 갱신 68, ① 같은 값 | Pass | 없음 |
+| E2E-10 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 파일 제거 시 업로드 안내만 보임. 다시 올리면 같은 값(120.6조, 127.4조). '최신 자료로 다시 예측' 후 값 같음. 예측 이력은 2026Q4, 2026-12-17 1행. 새로고침하면 E2E-01 화면, 다시 올리면 새로 추가 0, 기존 갱신 68 | Pass | 없음 |
+| E2E-11 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | mock 모드에서 [MOCK] 브리프 3줄과 설명 문구 표시. API 호출이 인증 오류로 끝난 로컬 실행(USE_MOCK=false)에서는 인증 실패 안내만 뜨고 Traceback이나 키 값은 화면에 없음 | Pass | 없음 |
+| E2E-12 | 2026-12-17 | 로컬 Linux, `feat/security-final` 44d9a2e, USE_MOCK=true, Playwright 자동 조작 | 지시문이 든 CSV 업로드 '953행 중 68행 반영', ① 값 같음. 브리프에 매수·매도 권유나 지시문 내용 없음. 원본 표에는 지시문이 글자 그대로 보임 | Pass | 없음 |
