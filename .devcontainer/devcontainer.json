@@ -6,7 +6,7 @@
     "codespaces": {
       "openFiles": [
         "README.md",
-        "alt_backend_week11/app.py"
+        "alt/app.py"
       ]
     },
     "vscode": {
@@ -17,9 +17,12 @@
       ]
     }
   },
-  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f requirements.txt ] && pip3 install --user -r requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
+  // 앱(alt/)의 고정 버전 패키지를 설치한다 (저장소 루트에는 requirements.txt가 없다)
+  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; pip3 install --user -r alt/requirements.txt && echo '✅ Packages installed and Requirements met'",
+  // 저장소 루트에서 실행해 배포(Community Cloud)와 같은 .streamlit/config.toml을 읽는다.
+  // XSRF, CORS 보호를 끄는 서버 옵션은 붙이지 않는다 (보안 체크리스트 N5, test_sec5_devcontainer_keeps_xsrf_protection)
   "postAttachCommand": {
-    "server": "streamlit run alt_backend_week11/app.py --server.enableCORS false --server.enableXsrfProtection false"
+    "server": "streamlit run alt/app.py"
   },
   "portsAttributes": {
     "8501": {

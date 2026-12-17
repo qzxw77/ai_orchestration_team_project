@@ -15,12 +15,12 @@
 | 2 | .env가 .gitignore에 등록되어 있고, 커밋 히스토리 전체에 .env 및 키 문자열이 존재하지 않는다 | ☑ | 2절, G절 명령, `test_sec2_*` | 재실행 캡처 |
 | 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b, 3-c |
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
-| 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ✖ | 5절, `test_sec5_*`, `test_upload_backend.py` | N5 |
+| 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ☑ | 5절, `test_sec5_*`, `test_upload_backend.py` | 배포 캡처 (E2E-07, E2E-08, 업로드 창 'Limit 5MB') |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
 | 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N3, N4 수정 |
 | 8 | 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 | ☑ | 8절, `test_sec8_*` 2개, `test_llm_module.py` | N1 운영 확인 |
 
-5번은 앱 코드의 검증은 모두 통과하고 Streamlit 서버 업로드 상한(N2)도 5MB로 맞췄지만(2026-12-17), Codespaces 설정의 XSRF 보호 해제(N5)가 남아 ✖로 둔다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
+5번은 처음에 Streamlit 서버 업로드 상한(N2)과 Codespaces 설정의 XSRF 보호 해제(N5) 때문에 ✖였고, 2026-12-17 두 가지를 조치해 ☑로 바꿨다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
 
 ---
 
@@ -40,7 +40,7 @@
 | ☑ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` (2026-12-17) | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
 | ✖ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 | `backend.read_uploaded_csv` 317~318행 | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
 | ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
-| ✖ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행한다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`를 지운다 | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
+| ☑ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행했다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`, `--server.enableCORS false`를 지웠다. 설치도 `alt/requirements.txt`(고정 버전)로 바꿨다 (2026-12-17) | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
 | ☑ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
 | 선택 4-h | 확인자, 기록자 열의 ID 형식을 로더에서도 검사한다 (한글 실명 거부). 지금도 `test_sec4_person_columns_hold_ids_not_names`가 커밋된 데이터를 PR마다 검사한다 | `data_loader.load_consensus` 464행, `load_reports` 494행 | CS08 옆 실명 거부 테스트 | 이다현 17 보완 |
 | 팀 결정 3-c | `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. `true`로 되돌릴지 정하고, 삭제된 기능인 '리포트 수집' 주석을 정리한다 | `alt/.env.example` | 파일 확인 | 이다현 13 |
@@ -124,7 +124,7 @@
 - 참고: `reports.csv`의 기록자 `claude`는 정리한 조원의 ID로 바꾸는 것을 권한다 (부록 B.5). PII는 아니고 기록 책임의 문제다.
 - 근거 캡처: pytest 결과(D절 (5)), C절 서명
 
-## 5. 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 ✖
+## 5. 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 ☑
 
 | 검증 | 위치 | 동작과 근거 |
 |---|---|---|
@@ -136,7 +136,7 @@
 | 처리 전 차단 | `app._show_upload_error` 후 `st.stop()` | 오류면 아래 구역을 그리지 않고 `data/exports.csv`에 저장하지 않는다 (`test_sec7_bad_upload_shows_cause_and_fix_only`가 저장 안 됨까지 확인) |
 | 팀이 쓰는 입력 | `data_loader.load_actuals`, `load_consensus`, `load_reports` | 열, 형식, 중복, 링크(http, https만), 기록자와 다른 확인자 규칙으로 검증한다 (`test_cs09_url_scheme`, `test_rp03_forbidden_columns`, `test_rp06_collects_errors` 등, 부록 B 12) |
 | ☑ N2 서버 업로드 상한 | 저장소 루트 `.streamlit/config.toml` `[server] maxUploadSize = 5` | 조치 전에는 설정 파일이 없어 Streamlit 기본값 200MB였고, 5MB 검사는 파일을 서버 메모리에 다 받은 뒤에 돌았다. 지금은 서버 상한이 5MB라 더 큰 파일은 업로드 단계에서 거절된다 (`test_sec5_streamlit_upload_limit_matches_backend`, 2026-12-17) |
-| ✖ N5 Codespaces 설정 | `.devcontainer/devcontainer.json` | `--server.enableXsrfProtection false`로 예전 앱을 실행한다. 배포에는 영향이 없지만 Codespaces로 띄운 앱의 업로드 요청에 XSRF 검사가 꺼진다 (`test_sec5_devcontainer_keeps_xsrf_protection`) |
+| ☑ N5 Codespaces 설정 | `.devcontainer/devcontainer.json` | 조치 전에는 `--server.enableXsrfProtection false`로 예전 앱을 실행해, Codespaces로 띄운 앱의 업로드 요청에 XSRF 검사가 꺼져 있었다 (배포에는 영향 없음). 지금은 저장소 루트에서 옵션 없이 `streamlit run alt/app.py`를 실행해 XSRF, CORS 보호가 켜지고 배포와 같은 `.streamlit/config.toml`(N2)을 읽는다. 설치는 `alt/requirements.txt`(고정 버전)로 바꿨다 (이전에는 루트에 없는 `requirements.txt`를 찾고 버전 없는 `streamlit`만 설치해 `alt/app.py`가 돌 수 없었다). Codespaces에서 업로드가 되는지는 직접 열어 확인한다 (`test_sec5_devcontainer_keeps_xsrf_protection`, 2026-12-17) |
 
 - N2 설정 위치: Community Cloud는 저장소 루트에서 앱을 실행하므로 루트 `.streamlit/config.toml`에 둔다. 로컬에서 `alt/` 폴더로 들어가 `streamlit run app.py`로 실행하면 그 폴더의 `.streamlit/`을 읽으므로, 배포 후 업로드 창의 'Limit 5MB' 표시로 적용 여부를 확인한다. 2026-12-17 Streamlit 설정 API로 확인한 값: 저장소 루트에서 실행하면 5 (이 파일), `alt/` 안에서 실행하면 200 (기본값).
 - 근거 캡처: 배포 URL에서 E2E-07, E2E-08 실행 화면 (5장 통합 테스트 기록)
@@ -234,7 +234,7 @@
 | 신규 N2 | Streamlit 서버 업로드 상한 200MB | 5 | ☑ |
 | 신규 N3 | CSV 형식 오류에 pandas 원문 | 7 | ✖ |
 | 신규 N4 | LLM 안내에 내부 설정 이름 | 7 | ✖ |
-| 신규 N5 | Codespaces 설정의 XSRF 보호 해제 | 5 | ✖ |
+| 신규 N5 | Codespaces 설정의 XSRF 보호 해제 | 5 | ☑ |
 
 ## B. 키가 노출됐을 때의 절차 (13주차 3.4절, 강의 3.5절 (1))
 
@@ -311,7 +311,7 @@
 | 5 | `test_sec5_wrong_content_with_csv_name_is_rejected` (3개) | 그림, 엑셀, 이진 파일을 `.csv`로 올리면 원인이 적힌 ValueError | |
 | 5 | `test_sec5_app_has_no_free_text_input` | 글자 입력 위젯 없음 | |
 | 5 | `test_sec5_streamlit_upload_limit_matches_backend` | 신규. 루트 `.streamlit/config.toml`이 있고 `server.maxUploadSize`가 `MAX_UPLOAD_BYTES`(5MB) 이하 | N2 (2026-12-17 조치, xfail 삭제) |
-| 5 | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규. `devcontainer.json`이 `enableXsrfProtection false`를 쓰지 않고 `alt/app.py`를 실행 | xfail N5 |
+| 5 | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규. `devcontainer.json`이 `enableXsrfProtection false`를 쓰지 않고 `alt/app.py`를 실행 | N5 (2026-12-17 조치, xfail 삭제) |
 | 6 | `test_sec6_instructions_in_system_and_data_inside_one_delimiter_block` | 역할 분리, 방어 문구, 구분자 한 쌍, 한 겹 탈출 차단 | |
 | 6 | `test_sec6_nested_delimiter_cannot_close_the_data_block` | 겹친 태그를 넣어도 여는 태그, 닫는 태그가 1개씩 | 6-a (2026-12-17 조치, xfail 삭제) |
 | 6 | `test_sec6_guidance_free_text_is_never_displayed` | 가이던스 자유 문장 비표시 | |

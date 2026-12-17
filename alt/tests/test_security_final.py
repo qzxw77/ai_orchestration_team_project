@@ -541,9 +541,6 @@ def test_sec5_streamlit_upload_limit_matches_backend(git_repo):
         f"서버 상한 {limit_mb}MB가 앱 상한 {backend.MAX_UPLOAD_BYTES // 1024 // 1024}MB보다 크다"
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-17, N5): .devcontainer/devcontainer.json이 "
-                                       "--server.enableXsrfProtection false로 예전 앱(alt_backend_week11/app.py)을 실행한다. "
-                                       "alt/app.py로 바꾸고 그 옵션을 지운 뒤 이 표시를 지운다")
 def test_sec5_devcontainer_keeps_xsrf_protection(git_repo):
     """Codespaces로 띄운 앱도 업로드 요청에 XSRF 검사를 켜 둔 채 지금 앱(alt/app.py)을 실행한다."""
     config_path = git_repo / ".devcontainer" / "devcontainer.json"
