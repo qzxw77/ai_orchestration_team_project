@@ -5,7 +5,8 @@
 - 대상: 팀 저장소 `qzxw77/ai_orchestration_team_project`의 `alt/` (main 커밋 `d794a37`, 2026-12-12)와 원격 브랜치 전체 이력
 - 배포: https://ai-orchestraion-alt.streamlit.app/ (Streamlit Community Cloud, main 브랜치 `alt/app.py`)
 - 참고 자료: 보안 체크리스트 초안 `security_checklist_final.md`와 `test_security_final.py`(2026-12-08, main `c494eb9` 기준), 부록 B 보안 체크리스트(13주차 9항목 + 10~12번), 이다현 보안 점검(2026-12-08, 13~20번), `week13/security_checklist_week13.md`
-- 사전 점검: 2026-12-17. 초안 테스트 2개를 현재 main의 `alt/tests/`에 임시로 넣어 실행하면 `33 passed, 2 skipped, 5 xfailed`(전체 `320 passed, 2 skipped, 5 xfailed`)다. 초안의 미충족 5건은 main에서 아직 그대로다.
+- 사전 점검: 2026-12-17. 초안 테스트 2개를 현재 main의 `alt/tests/`에 임시로 넣어 실행하면 `33 passed, 2 skipped, 5 xfailed`(전체 `320 passed, 2 skipped, 5 xfailed`)다. 초안의 미충족 5건과 신규 N2~N5는 `feat/security-final` 브랜치에서 조치했다 (5~8절, D절 (5)).
+- 재점검: 2026-12-17, `feat/security-final` `20d527b`. G절 명령 재실행, 고정 버전 pytest, 4-j와 C절 사전 점검을 했다. 결과는 조치 목록 (2), C절, D절 (5), E절에 적었다.
 - 표기: ☑ 확인 완료 / ☐ 팀 확인 남음 (캡처, 서명, 설정 화면) / ✖ 미충족 (코드나 설정 수정 필요)
 - 최종 마킹: 제출 전에 담당자가 G절 명령과 pytest를 다시 실행하고 캡처를 붙인 뒤, H절에 점검자와 일자를 적는다.
 
@@ -14,7 +15,7 @@
 | 1 | API 키가 코드, 노트북, 로그 출력 어디에도 하드코딩되어 있지 않다 | ☑ | 1절, `test_sec1_*` 5개 | 캡처 |
 | 2 | .env가 .gitignore에 등록되어 있고, 커밋 히스토리 전체에 .env 및 키 문자열이 존재하지 않는다 | ☑ | 2절, G절 명령, `test_sec2_*` | 재실행 캡처 |
 | 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b |
-| 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
+| 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ☑ | 5절, `test_sec5_*`, `test_upload_backend.py` | 배포 캡처 (E2E-07, E2E-08, 업로드 창 'Limit 5MB') |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
 | 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ☑ | 7절, `test_sec7_*` | 배포 캡처 (E2E-07, E2E-08, E2E-11) |
@@ -49,13 +50,13 @@
 
 | 번호 | 할 일 | 담당 | 남길 근거 |
 |---|---|---|---|
-| ☐ 2 | `git fetch --all --prune` 뒤 G절 명령을 다시 실행 | 보안 담당 | 캡처 |
+| ☑ 2 | `git fetch --all --prune` 뒤 G절 명령을 다시 실행 | 보안 담당 | 2026-12-17 재실행 (원격 브랜치 23개 포함): 모두 이상 없음. 결과는 G절 아래 표. 캡처 첨부 남음 |
 | ☐ 3-a | share.streamlit.io > 앱 Settings > Secrets에 `ANTHROPIC_API_KEY`, `USE_MOCK = "false"`, `LLM_MODEL` 등록 확인 | 앱 배포 관리자 | 화면 캡처 (키 값은 가림) |
-| ☐ 3-b | `feat/export-company-consensus-reports` 브랜치 삭제 (지금도 원격에 있고 `.github/workflows/collect_reports.yml`, `alt/REPORT_COLLECT.md`를 담고 있음). Settings > Secrets and variables > Actions에 Claude 키가 있으면 지우고 키를 재발급 | 저장소 관리자 | 설정 화면 캡처 |
+| ☐ 3-b | `feat/export-company-consensus-reports` 브랜치 삭제 (지금도 원격에 있고 `.github/workflows/collect_reports.yml`, `alt/REPORT_COLLECT.md`를 담고 있음). Settings > Secrets and variables > Actions에 Claude 키가 있으면 지우고 키를 재발급 | 저장소 관리자 | 설정 화면 캡처. 2026-12-17 확인: 브랜치가 아직 원격에 있다 |
 | ☐ 4-d | git 이력 속 실명 (`0c91408`의 `consensus.csv` 확인자 열, 다음 커밋 `7b52074`에서 이니셜로 바뀜): 이력은 다시 쓰지 않고 본인 동의와 '이력 유지' 결정을 기록 | 해당 팀원 | 동의 기록 |
-| ☐ 4-e | 커밋 작성자 이메일이 공개 이력에 있다 (개인 메일 3종, 학교 메일 1종). 각자 GitHub Settings > Emails에서 'Keep my email addresses private'를 켜고 `git config user.email`을 noreply 주소로 바꾼다 | 팀원 전원 | 다음 커밋의 작성자 이메일 |
+| ☐ 4-e | 커밋 작성자 이메일이 공개 이력에 있다 (개인 메일 3종, 학교 메일 1종). 각자 GitHub Settings > Emails에서 'Keep my email addresses private'를 켜고 `git config user.email`을 noreply 주소로 바꾼다 | 팀원 전원 | 다음 커밋의 작성자 이메일. 2026-12-17 확인: 12-13 이후 커밋 13개가 모두 개인 메일(12개)과 학교 메일(1개)로 올라가 아직 미조치 |
 | ☐ 4-i | C절 PII 2인 교차 확인 서명 | 서로 다른 2명 | C절 서명 |
-| ☐ 4-j | `ai_log/*.md`, `강민규/README.md`, `신해성/README.md`의 `C:\Users\<계정명>` 경로와 캡처 이미지에 실명, 연락처가 없는지 확인 | 각 작성자 | 확인 결과 |
+| ☑ 4-j | `ai_log/*.md`, `강민규/README.md`, `신해성/README.md`의 `C:\Users\<계정명>` 경로와 캡처 이미지에 실명, 연락처가 없는지 확인 | 각 작성자 | 2026-12-17 확인: 캡처 64장과 텍스트 전부에 전화번호, 개인 이메일 0건. 보이는 것은 로컬 계정명 3개(`mingyu`, `s2h02`, `chm32`, 텍스트와 `alt_backend_week11/manual_test_captures/` PowerShell 캡처), PC 이름 `DESKTOP-7I06VFR`, GitHub ID(`qzxw77`, `donghoon-ai`)와 noreply 주소 1개. 모두 연락처가 아니며 작성자 공개 범위 안이라 유지. 가릴지는 작성자가 정한다 |
 | ☐ 6-c | 실제 모델 인젝션 시험 (D절 (2) 3번). 6-a 조치 전후에 한 번씩 (조치 전은 커밋 `1beec19`에서) | 보안 담당 | `ai_log/injection_live_week15.json` |
 | ☐ 6-d | 배포 URL에서 5장 E2E-12(지시문이 든 CSV) 수동 실행 | 교차 테스트 담당 | 화면 캡처 |
 | ☐ N1 | 공개 URL에서 누구나 새 파일 업로드나 '다시 받기'로 실제 Claude 호출을 반복할 수 있다. Anthropic 콘솔에서 사용 한도를 확인하고, 필요하면 분기별 결과 캐시를 검토 | 키 담당 | 한도 설정 화면 캡처 |
@@ -253,13 +254,13 @@
 
 | 대상 | 들어 있는 것 | 확인 방법 | 확인자 1 | 확인자 2 | 결과 |
 |---|---|---|---|---|---|
-| LLM 입력 1: `data/transcripts/*.txt` (11개 분기) | 실적 발표와 컨콜 정리 | 사람 이름, 연락처, 이메일이 없는지. 발표자는 이름 대신 직함. 형식 검사는 `test_transcript_files_have_no_pii` | | | ☐ |
+| LLM 입력 1: `data/transcripts/*.txt` (11개 분기) | 실적 발표와 컨콜 정리 | 사람 이름, 연락처, 이메일이 없는지. 발표자는 이름 대신 직함. 형식 검사는 `test_transcript_files_have_no_pii` | | | ☐ 사전 점검 (2026-12-17): 발언자 이름, 직함 표기, 연락처 0건. 서명 남음 |
 | LLM 입력 2: facts 9개 | 코드가 만든 숫자와 판정 단어 | `build_brief_facts` 코드 리딩, `ai_log/llm_payload_week15/brief_request.json` | | | ☐ |
 | 실제 보낸 가이던스 요청 | system + 컨콜 정리문 | `ai_log/llm_payload_week15/guidance_request.json`을 처음부터 끝까지 읽음 | | | ☐ |
-| `data/consensus.csv`, `data/reports.csv` | 증권사 이름, 금액, 요약, 링크, 기록자, 확인자 | 애널리스트 이름, 이메일이 없고 사람 열이 ID인지 (`test_sec4_person_columns_hold_ids_not_names`) | | | ☐ |
-| `samples/*.csv`, `data/actuals.csv`, `data/fx.csv` | 관세청 공공 통계, 공시 실적, 환율 | 열 목록 확인 (`test_sec4_repo_data_has_no_contact_patterns`) | | | ☐ |
+| `data/consensus.csv`, `data/reports.csv` | 증권사 이름, 금액, 요약, 링크, 기록자, 확인자 | 애널리스트 이름, 이메일이 없고 사람 열이 ID인지 (`test_sec4_person_columns_hold_ids_not_names`) | | | ☐ 사전 점검 (2026-12-17): 증권사 이름만 있고 애널리스트 이름 없음. 사람 열은 `SDH`, `claude`, `hyeonmocho`, `convert_fnguide.py`뿐. 서명 남음 |
+| `samples/*.csv`, `data/actuals.csv`, `data/fx.csv` | 관세청 공공 통계, 공시 실적, 환율 | 열 목록 확인 (`test_sec4_repo_data_has_no_contact_patterns`) | | | ☐ 사전 점검 (2026-12-17): 이메일 0건. 전화번호 형식에 걸린 것은 모두 매출 금액. 서명 남음 |
 | 로그 (터미널, Cloud 로그) | 사용량, 실패 원인 | 키, 프롬프트, 응답 원문이 없는지 (`test_sec1_llm_logs_keep_no_key_prompt_or_response`) | | | ☐ |
-| `ai_log/`, 팀원 폴더 README, 캡처 이미지 (4-j) | AI 활용 기록, 화면 캡처 | 실명, 연락처, `C:\Users\<계정명>` 경로가 실명인지 | | | ☐ |
+| `ai_log/`, 팀원 폴더 README, 캡처 이미지 (4-j) | AI 활용 기록, 화면 캡처 | 실명, 연락처, `C:\Users\<계정명>` 경로가 실명인지 | | | ☐ 사전 점검 (2026-12-17): 4-j 결과와 같음. 서명 남음 |
 
 ## D. 보안 테스트 파일
 
@@ -345,7 +346,7 @@
 | 2026-12-17 | 같은 곳, 보안만 | `python -m pytest tests/test_security_final.py tests/test_pii_payload.py -q -rxs` | `33 passed, 2 skipped, 5 xfailed` |
 | 2026-12-17 | main `d794a37` + 테스트 파일 2개 추가 (신규 N2~N5 4개 포함), Windows, Python 3.13.14 | `python -m pytest -q -rxs` | `320 passed, 2 skipped, 9 xfailed`. xfailed 9건 = 4-c, 6-a, 6-b, 7-a, 7-b, N2, N3, N4, N5. skip 2건 = `LIVE_LLM=1` 전용 (토큰 기록, 실제 모델 인젝션 시험). 신규 4개는 `--runxfail`로 문서에 적은 원인대로 실패하는지 따로 확인했다. 실행 환경은 고정 버전과 일부 다르다 (streamlit 1.67.0, pandas 3.1.0, anthropic 2.8.0, pytest 9.2.0) |
 | 2026-12-17 | 코드 조치 9건(4-c, 6-a, 6-b, 7-a, 7-b, N2, N3, N4, N5) 커밋 후, 같은 환경 | `python -m pytest -q -rxs` | `341 passed, 2 skipped` (xfailed 0건). skip 2건 = `LIVE_LLM=1` 전용. 테스트 파일 추가 직후 `320 passed`에서 xfail이 통과로 바뀐 9개와 조치하며 더한 단위 테스트 12개(6-b 8개, N3 2개, N4 2개)가 늘었다 |
-| ☐ | 제출 전 최종 (고정 버전 환경) | `python -m pytest -q -rxs` | 실행 후 기재 (목표: xfailed 0건) |
+| ☑ 2026-12-17 | 제출 전 최종 (고정 버전 환경): `feat/security-final` `20d527b`, Linux, Python 3.13, `alt/requirements.txt` 고정 버전 (streamlit 1.66.1, pandas 3.0.6, anthropic 2.5.0, pytest 9.1.1) | `python -m pytest -q -rxs` | `341 passed, 2 skipped` (xfailed 0건). skip 2건 = `LIVE_LLM=1` 전용. 실행 뒤 새로 생긴 파일 없음 |
 | ☐ | 실제 호출 | D절 (2) 3번 | 실행 후 기재 (실제 전송 횟수, PII 검출 0건 여부, 인젝션 시험 통과 여부) |
 
 ## E. 강의 제출 체크리스트 (26p) 연결
@@ -353,11 +354,11 @@
 | 번호 | 확인 항목 | 상태 | 근거와 남은 일 |
 |---|---|---|---|
 | 1 | 배포 URL 외부 기기 접속 및 정상 흐름 1건 완주 | ☐ | 팀원이 아닌 기기(스마트폰 등)로 E2E-01~02 실행 캡처 |
-| 2 | pytest 전체 통과 캡처 | ☐ | D절 (5) 최종 실행 캡처 |
+| 2 | pytest 전체 통과 캡처 | ☑ | D절 (5) 고정 버전 최종 실행 `341 passed, 2 skipped` (2026-12-17). 캡처 첨부 남음 |
 | 3 | 통합 테스트 시나리오 실행 기록 모든 건 | ☐ | 5장 E2E-01~12 실행 결과(실제 결과, Pass/Fail, 조치) 기록 |
-| 4 | 교차 테스트 접수 이슈 및 Critical·Major 조치 | ☐ | 열린 이슈 #30, #31, #32, #35, #36 (Minor, Suggestion)에 조치나 미조치 사유 기재 |
+| 4 | 교차 테스트 접수 이슈 및 Critical·Major 조치 | ☐ | 열린 이슈 #30, #31, #32, #35, #36 (Minor, Suggestion)에 조치나 미조치 사유 기재. 2026-12-17 확인: 5건 모두 댓글, 라벨 없음 |
 | 5 | PR·커밋 히스토리 보존 (main 직접 커밋 없음) | ✖ | main에 PR 없이 올린 커밋이 있다. 이력은 다시 쓰지 않고 사유를 기재한다 |
-| 6 | requirements.txt · README 최신화 | ☐ | `alt/requirements.txt`는 버전 고정. 최상위 README(앱 소개, 실행 방법, 팀원 역할, 배포 URL) 필요 |
+| 6 | requirements.txt · README 최신화 | ☐ | `alt/requirements.txt`는 버전 고정. 최상위 README(앱 소개, 실행 방법, 팀원 역할, 배포 URL) 필요. 2026-12-17 확인: 저장소 루트에 README.md 없음 |
 | 7 | 보안 체크리스트 8개 항목 마킹본 포함 (점검자·일자 명기) | ☐ | 이 문서, H절 서명 |
 | 8 | 커밋 히스토리 내 키·.env 노출 검사 완료 | ☑ | 2번 항목. 재실행 캡처 첨부 |
 
@@ -403,11 +404,25 @@ git check-ignore -v alt/reports_pdf/x.pdf       # 4-c: .gitignore:61:**/reports_
 git log --all --format='%ae' | sort -u | sed -E 's/^[^@]+@/***@/' | sort | uniq -c
 ```
 
+**재실행 결과 (2026-12-17, `git fetch --all --prune` 뒤, 원격 브랜치 23개, `feat/security-final` `20d527b`)**
+
+| 명령 | 결과 |
+|---|---|
+| (1) 작업 트리 `sk-ant` | 문서 4곳만 (`week13/README.md`, `week13/security_checklist_week13.md`, 이 문서, `alt_backend_week11/security_checklist.txt`). 키 아님 |
+| (1) `api_key = "..."` | 0건 |
+| (2) `git log --all -- .env` | 0건 |
+| (3) `**/.env*` 이력 | 0건 |
+| (3) 실제 키 모양 `sk-ant-…{20,}` | 0건 |
+| (3) `-S "sk-ant"` | 커밋 5개 (`b7914ff`, `9f80013`, `76e4a3b`, `e951900`, `dfb8907`): 모두 문서나 검사 정규식. 키 아님 |
+| (3) `-G "_API_KEY=[A-Za-z0-9]"`, 공공 API 키 | 0건 |
+| (4) check-ignore | `.env` → `.gitignore:5`, `secrets.toml` → `:14`, `reports_pdf/` → `:61`. 추적 파일은 `.env.example` 2개뿐 |
+| (5) 작성자 이메일 종류 | anthropic.com 1, gmail.com 3, sogang.ac.kr 1, noreply 1 (4-e 미조치) |
+
 ## H. 최종 마킹
 
 | 구분 | 내용 | 점검자 | 일자 |
 |---|---|---|---|
 | 1~8번 최종 마킹 | G절 명령, D절 (2) 1~3번 재실행과 캡처 | | |
 | ✖ 조치 확인 | 4-c, 4-g, 6-a, 6-b, 7-a, 7-b, N2~N5 수정 커밋과 xfail 표시 삭제 | | |
-| ☐ 팀 확인 | 3-a, 3-b, 4-d, 4-e, 4-j, 6-c, 6-d, N1 | | |
+| ☐ 팀 확인 | 3-a, 3-b, 4-d, 4-e, 6-c, 6-d, N1 (2와 4-j는 2026-12-17 확인) | | |
 | PII 2인 교차 확인 | C절 대상 7종 | | |
