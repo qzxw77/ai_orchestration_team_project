@@ -764,8 +764,6 @@ def test_sec7_unexpected_error_shows_generic_message_only(tmp_path, monkeypatch)
     _assert_no_internal_details(text, tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-17, N3): CSV 형식 오류 메시지에 pandas 원문(Error tokenizing data. "
-                                       "C error: ...)이 붙는다. backend.read_uploaded_csv에서 한국어 원인만 남긴 뒤 이 표시를 지운다")
 def test_sec7_csv_parser_error_hides_library_message():
     """쉼표 개수가 맞지 않는 CSV의 오류 메시지는 한국어 원인만 담고 내부 라이브러리 메시지를 보이지 않는다."""
     content = "priodTitle,sggNm\n2026.10,경기도 이천시\n2026.11,충청북도 청주시,100,200\n".encode("utf-8")

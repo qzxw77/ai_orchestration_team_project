@@ -17,7 +17,7 @@
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ☑ | 5절, `test_sec5_*`, `test_upload_backend.py` | 배포 캡처 (E2E-07, E2E-08, 업로드 창 'Limit 5MB') |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
-| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N3, N4 수정 |
+| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N4 수정 |
 | 8 | 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 | ☑ | 8절, `test_sec8_*` 2개, `test_llm_module.py` | N1 운영 확인 |
 
 5번은 처음에 Streamlit 서버 업로드 상한(N2)과 Codespaces 설정의 XSRF 보호 해제(N5) 때문에 ✖였고, 2026-12-17 두 가지를 조치해 ☑로 바꿨다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
@@ -38,7 +38,7 @@
 | ☑ 7-a | 예상하지 못한 예외를 실행 순서 구역 한 곳에서 잡아 일반 안내만 보이고 Traceback은 로그로만 남긴다. `test_app_screens.py` AP04와 `test_regression.py` RG32(`except Exception` 금지)에 이 한 곳을 예외로 반영 (2026-12-17) | `app.py` 실행 순서 구역 831~836행 | `test_sec7_unexpected_error_shows_generic_message_only` | 초안 |
 | ☑ 7-b | 업로드 오류 상자의 파일 이름과 원인 문장을 마크다운 이스케이프. 같은 파일 이름이 들어가는 '새로 반영된 자료 없음' 경고와 반영 행 수 캡션도 함께 (2026-12-17) | `app._show_upload_error` 146~154행, `app._md_plain` | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 이다현 16 보완 |
 | ☑ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` (2026-12-17) | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
-| ✖ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 | `backend.read_uploaded_csv` 317~318행 | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
+| ☑ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 (2026-12-17) | `backend.read_uploaded_csv` 317~318행, `backend._csv_parser_error_message` | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
 | ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
 | ☑ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행했다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`, `--server.enableCORS false`를 지웠다. 설치도 `alt/requirements.txt`(고정 버전)로 바꿨다 (2026-12-17) | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
 | ☑ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
@@ -175,7 +175,7 @@
 | 컨센서스, 리포트 파일 오류 | `test_app_screens.py` AP03 | ☑ 파일 이름과 원인만 보이고 다른 구역은 계속 그린다 |
 | ☑ 7-a 예상하지 못한 예외 | `test_sec7_unexpected_error_shows_generic_message_only` | 조치 전에는 ValueError, FileNotFoundError만 잡고 나머지는 그대로 두어 Streamlit이 예외 종류와 Traceback(서버 경로 포함)을 화면에 그렸다. 지금은 실행 순서 구역의 `try` 한 곳이 잡아 "예상하지 못한 오류로 화면 표시 중단" 안내만 보이고 Traceback은 `logging`(로컬 터미널, Cloud 로그)에만 남는다. 그 앞에서 이미 그린 구역은 화면에 남는다 (2026-12-17) |
 | ☑ 7-b 오류 상자 속 사용자 글자 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 조치 전에는 파일 이름과 열 이름이 `st.error` 마크다운에 그대로 들어가 `[글자](https://...)`가 링크로 그려졌다. 지금은 `_md_plain`이 ASCII 문장부호를 `\`로 이스케이프하고 줄바꿈을 공백으로 바꿔 글자 그대로 보인다 (링크, 이미지, 굵게, 제목, `:red[...]`, `$수식$`, HTML 엔티티를 CommonMark 렌더러로 확인). 업로드 경고와 캡션의 파일 이름도 같다. HTML은 원래 실행되지 않는다(`unsafe_allow_html` 없음) (2026-12-17) |
-| ✖ N3 CSV 형식 오류 원문 | `test_sec7_csv_parser_error_hides_library_message` | 쉼표 개수가 맞지 않는 CSV를 올리면 원인 문장에 `Error tokenizing data. C error: Expected 2 fields in line 3, saw 4`가 붙는다. 내부 라이브러리 메시지이고 영어라 사용자가 고칠 방법을 알기 어렵다 |
+| ☑ N3 CSV 형식 오류 원문 | `test_sec7_csv_parser_error_hides_library_message`, `test_upload_backend.py`의 `test_csv_format_error_is_korean_without_library_text` 2개 | 조치 전에는 쉼표 개수가 맞지 않는 CSV를 올리면 원인 문장에 `Error tokenizing data. C error: Expected 2 fields in line 3, saw 4`가 붙었다. 지금은 "CSV 형식 오류: 3번째 줄의 칸 수(4개)가 첫 줄 열 수(2개)와 다릅니다 (값 안의 쉼표는 큰따옴표로 감싸야 함)."처럼 줄 번호와 칸 수만 한국어로 옮겨 보이고, 다른 읽기 오류(닫히지 않은 큰따옴표 등)는 일반 문구로 보인다. 원래 예외는 `__cause__`에만 남는다. 앞머리 계약 `"CSV 형식 오류:"`는 그대로 (2026-12-17) |
 | ✖ N4 LLM 안내 속 설정 이름 | `test_sec7_llm_messages_hide_internal_setting_names` | 키 없음, 인증 오류, 모델명 오류 안내가 외부 사용자에게 `.env의 ANTHROPIC_API_KEY`, `.env의 LLM_MODEL`을 보여 준다. 키 값은 아니지만 배포 화면에서는 내부 설정 정보이고 사용자가 할 수 있는 일도 없다 |
 
 - 7-a를 설정으로 막을 수 없는 이유: Community Cloud는 `config.toml`과 상관없이 `client.showErrorDetails`를 고정한다 (Streamlit 문서 "Status and limitations of Community Cloud"). 고정 버전 Streamlit 1.66.1에서 그 값은 예외 메시지만 가리고 예외 종류와 Traceback은 브라우저에 보인다. 그래서 `app.py`에서 처리해야 한다. 로컬 실행용으로는 `.streamlit/config.toml`에 `[client] showErrorDetails = "none"`을 함께 둘 수 있다.
@@ -232,7 +232,7 @@
 | 이다현 20 | 커밋 작성자 이메일 공개 | 4 | ☐ 4-e |
 | 신규 N1 | 공개 URL의 LLM 호출 비용 | 8 | ☐ |
 | 신규 N2 | Streamlit 서버 업로드 상한 200MB | 5 | ☑ |
-| 신규 N3 | CSV 형식 오류에 pandas 원문 | 7 | ✖ |
+| 신규 N3 | CSV 형식 오류에 pandas 원문 | 7 | ☑ |
 | 신규 N4 | LLM 안내에 내부 설정 이름 | 7 | ✖ |
 | 신규 N5 | Codespaces 설정의 XSRF 보호 해제 | 5 | ☑ |
 
@@ -323,7 +323,7 @@
 | 7 | `test_sec7_llm_failure_shows_cause_without_exception_text` | LLM 예외 문장과 키가 화면에 없음, 버튼 없음 (AppTest) | |
 | 7 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 파일 이름, 열 이름 속 마크다운이 글자 그대로 보임 | 7-b (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_unexpected_error_shows_generic_message_only` | 예상하지 못한 예외에도 일반 안내만, Traceback 없음 | 7-a (2026-12-17 조치, xfail 삭제) |
-| 7 | `test_sec7_csv_parser_error_hides_library_message` | 신규. 쉼표 개수가 맞지 않는 CSV의 오류 메시지가 `CSV 형식 오류:`로 시작하고 `Error tokenizing`, `C error`가 없음 | xfail N3 |
+| 7 | `test_sec7_csv_parser_error_hides_library_message` | 신규. 쉼표 개수가 맞지 않는 CSV의 오류 메시지가 `CSV 형식 오류:`로 시작하고 `Error tokenizing`, `C error`가 없음 | N3 (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규. `LLM_STATUS_MESSAGES`의 모든 문구에 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL`, `USE_MOCK`이 없음 | xfail N4 |
 | 8 | `test_sec8_retryable_llm_failure_offers_retry_and_recovers` | 재시도 버튼으로 복구 (AppTest) | |
 | 8 | `test_sec8_public_api_failures_are_reported_not_raised` | 공공 API 실패를 메시지로 돌려줌, 키 없음 | |
