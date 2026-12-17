@@ -130,6 +130,37 @@ def test_number_outside_facts_falls_back_with_validation_status(fake_api):
     assert "99.9" not in detail["brief"]
 
 
+@pytest.mark.parametrize(
+    "markup",
+    [
+        "자세한 내용은 [여기](https://example.com) 참고",   # 마크다운 링크
+        "![차트](https://example.com/a.png)",              # 마크다운 이미지
+        "참고 자료 [보고서][ref]",                           # 참조식 링크
+        "원문은 https://example.com 에서 확인",              # URL
+        "원문은 www.example.com 에서 확인",                  # 프로토콜 없는 주소
+        "<a href='x'>원문 보기</a>",                         # HTML 태그
+        "<img src=x onerror=alert(1)>",                     # HTML 이미지 태그
+    ],
+)
+def test_brief_with_display_markup_falls_back(fake_api, markup):
+    """보안 체크리스트 6-b: 링크, 이미지, URL, HTML이 든 브리프는 st.markdown에 그리지 않고 문장 틀로 바꾼다."""
+    sentences = ["2026Q4 예상 매출은 26.1조 원입니다.", markup, "가이던스와 일치입니다."]
+    fake_api["outcomes"] = [json.dumps({"sentences": sentences}, ensure_ascii=False)]
+    detail = llm_module.generate_brief_detail(FORECAST, ANOMALY, CONSISTENCY)
+    assert detail["llm_status"] == "validation_failed"
+    assert detail["used_fallback"] is True
+    assert markup not in detail["brief"]
+
+
+def test_brief_with_plain_brackets_and_comparison_is_kept(fake_api):
+    """표시 형식 검사의 오탐 점검: 괄호 사이에 공백이 있는 대괄호, 한글 비교 기호는 링크가 아니므로 그대로 쓴다."""
+    sentences = ["[요약] (2026Q4) 예상 매출 26.1조 원", "범위 24.4~27.8조 원 (직전 분기 < 이번 분기)", "가이던스와 일치"]
+    fake_api["outcomes"] = [json.dumps({"sentences": sentences}, ensure_ascii=False)]
+    detail = llm_module.generate_brief_detail(FORECAST, ANOMALY, CONSISTENCY)
+    assert detail["llm_status"] == "ok"
+    assert detail["brief"].split(llm_module.BRIEF_ITEM_SEPARATOR) == sentences
+
+
 def test_missing_key_reports_no_key(fake_api, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     detail = llm_module.generate_brief_detail(FORECAST, ANOMALY, CONSISTENCY)

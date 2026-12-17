@@ -118,6 +118,15 @@ BRIEF_MAX_SENTENCES = 5
 # 설명에 쓰는 고정 숫자: 3개월(분기 개월 수), 4개 분기(비율 기준 분기 수), 12개월(전년 동월 비교)
 ALLOWED_EXTRA_NUMBERS = ("3", "4", "12")
 BRIEF_BANNED_PHRASES = ("매수", "매도")
+# 브리프는 화면에서 st.markdown으로 그리므로, 링크나 이미지, 주소, HTML 태그가 든 문장은 쓰지 않는다 (보안 체크리스트 6-b).
+# "[요약] (2026Q4)"처럼 괄호 사이에 공백이 있으면 마크다운 링크가 되지 않으므로 붙어 있는 ]( ][ 만 잡는다
+BRIEF_MARKUP_PATTERN = re.compile(
+    r"\]\(|\]\["                     # 마크다운 링크, 이미지: [글자](주소), ![설명](주소), [글자][1]
+    r"|[A-Za-z][A-Za-z0-9+.-]*://"   # URL: https://, http://, ftp:// 등
+    r"|\bwww\."                      # 프로토콜 없이 쓴 주소
+    r"|<\s*/?\s*[A-Za-z][^>]*>",     # HTML 태그: <a href=...>, <img ...>, </b>
+    re.IGNORECASE,
+)
 # LLM 응답이 형식을 어기거나 facts에 없는 숫자를 쓰면 이 문장 틀로 대신한다 (mock도 같은 틀을 쓴다)
 # 개조식(명사형 종결) 항목 3개. 화면은 항목마다 한 줄씩 글머리표로 보여 준다
 BRIEF_TEMPLATES = (
@@ -561,7 +570,7 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
 
     forecast의 status가 "ok"가 아니면 LLM을 부르지 않고 안내 문장 하나를 돌려준다.
     응답이 문장 3~5개의 JSON이 아니면 1번 다시 요청하고, 그래도 아니거나 facts와 ALLOWED_EXTRA_NUMBERS에 없는 숫자가
-    있거나 투자 권유 표현이 있으면 BRIEF_TEMPLATES 문장으로 대신한다.
+    있거나 투자 권유 표현이 있거나 링크, 이미지, URL, HTML 태그가 있으면 BRIEF_TEMPLATES 문장으로 대신한다.
     "투자 권유 아님" 고지는 backend.py(터미널 출력)와 app.py(화면)가 붙인다.
 
     Args:
@@ -588,8 +597,10 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
     sentences, llm_status, usage = _request_parsed(
         BRIEF_INSTRUCTIONS, BRIEF_MARKER, json.dumps(facts, ensure_ascii=False), _parse_brief_sentences
     )
-    if sentences is not None and (not _uses_only_fact_numbers(sentences, facts) or _has_banned_phrase(sentences)):
-        logger.warning("LLM 브리프가 facts 밖 숫자나 금지 표현 검사를 통과하지 못해 문장 틀로 대체합니다")
+    if sentences is not None and (
+        not _uses_only_fact_numbers(sentences, facts) or _has_banned_phrase(sentences) or _has_display_markup(sentences)
+    ):
+        logger.warning("LLM 브리프가 facts 밖 숫자, 금지 표현, 표시 형식(링크, 이미지, 주소, HTML) 검사를 통과하지 못해 문장 틀로 대체합니다")
         sentences, llm_status = None, LLM_STATUS_VALIDATION_FAILED
     if sentences is None:
         fallback = BRIEF_ITEM_SEPARATOR.join(template.format(**facts) for template in BRIEF_TEMPLATES)
@@ -741,3 +752,14 @@ def _has_banned_phrase(sentences: list[str]) -> bool:
         하나라도 있으면 True.
     """
     return any(phrase in sentence for sentence in sentences for phrase in BRIEF_BANNED_PHRASES)
+
+
+def _has_display_markup(sentences: list[str]) -> bool:
+    """문장에 마크다운 링크, 이미지, URL, HTML 태그(BRIEF_MARKUP_PATTERN)가 있는지 확인한다.
+
+    브리프는 st.markdown으로 그려지므로, 이런 글자가 있으면 사용자가 누를 수 있는 링크나 외부 이미지가 된다.
+
+    Returns:
+        하나라도 있으면 True.
+    """
+    return any(BRIEF_MARKUP_PATTERN.search(sentence) for sentence in sentences)

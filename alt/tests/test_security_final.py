@@ -618,8 +618,6 @@ def test_sec6_injection_text_in_uploaded_csv_never_reaches_llm(fake_claude, tmp_
     assert not find_pii(sent)
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-08): 브리프 검증이 마크다운 링크, 이미지, URL을 걸러내지 않아 st.markdown에 "
-                                       "그대로 그려진다. generate_brief_detail 검증에 표시 형식 검사를 더한 뒤 이 표시를 지운다")
 def test_sec6_brief_with_markdown_link_or_image_falls_back(fake_claude):
     """LLM 응답을 검증 없이 표시하지 않는다: 링크, 이미지가 든 브리프는 문장 틀로 바뀐다 (이다현 점검 16번)."""
     fake_claude.outcomes = [json.dumps({"sentences": [
