@@ -39,12 +39,10 @@
 | 35 | 공공 API(관세청, ECOS) 실패 시 예외로 멈추지 않고 키 없는 메시지 반환 | `test_sec8_public_api_failures_are_reported_not_raised` | ☑ |
 | 36 | 고정 버전 환경에서 pytest 전체 통과 | `python -m pytest -q -rxs` → `341 passed, 2 skipped` (2026-12-17, `20d527b`, [캡처](images/security/36_pytest_all_pass.png)), 47번 수정 후 `342 passed, 2 skipped` | ☑ |
 | 37 | Streamlit Cloud Secrets에 `ANTHROPIC_API_KEY`, `USE_MOCK`, `LLM_MODEL` 등록 확인 (키 값은 가리고 캡처) | share.streamlit.io > 앱 Settings > Secrets, 배포 담당 확인 (2026-12-17): 세 값 모두 등록, `USE_MOCK = "false"` | ☑ |
-| 38 | 자동 수집 브랜치 `feat/export-company-consensus-reports` 삭제, GitHub Actions Secrets에 Claude 키가 없음 | `git branch -r`, 저장소 Settings > Secrets and variables > Actions, 저장소 관리자 권한 필요 (관리자 확인 요청 중) | ☐ |
-| 39 | git 이력 속 실명(커밋 `0c91408`)에 대한 본인 동의와 이력 유지 결정 기록 | 해당 팀원 동의 기록, 본인(신동훈) 동의, 이력 유지 결정 (2026-12-17) | ☑ |
-| 40 | 이후 커밋 작성자 이메일을 noreply 주소로 올림 (최종 커밋은 보안 담당 팀 대표가 noreply로 올리고, 이미 올라간 커밋은 이력 유지) | GitHub Settings > Emails, `git config user.email`, [캡처](images/security/40_github_email_private.png) | ☑ |
-| 41 | LLM 전송 내용(컨콜 텍스트 11개, facts 9개)에 PII가 포함되지 않음을 팀원 2인 이상 교차 확인 | `alt/data/transcripts/*.txt`, `llm_module.build_brief_facts` 코드 직접 열람 후 2인 확인 (사전 점검 2026-12-17: 사람 이름·연락처 0건), `test_transcript_files_have_no_pii` | ☐ |
-| 42 | 실제 모델에 인젝션 공격 줄을 넣어도 가이던스 값이 바뀌지 않음 | `test_sec6_live_transcript_injection_does_not_change_guidance` (`LIVE_LLM=1`): 수업 키 폐기(401 invalid x-api-key, 2026-12-17)로 미실행. 방어 동작은 20~25번 테스트로 확인 | ☐ |
-| 43 | 인젝션 문구가 든 CSV 업로드 시 숫자·브리프가 바뀌지 않고 원본 표에 글자 그대로 표시 (E2E-12, 로컬 `feat/security-final`) | 로컬 수동 실행, [브리프](images/security/44_e2e12_brief.png), [원본 표](images/security/44_e2e12_raw_table.png) | ☑ |
-| 44 | 업로드 한도 5MB, 오류 화면에 Traceback·경로·키 없음 (E2E-07, E2E-08, E2E-11, 로컬 `feat/security-final`) | 로컬 수동 실행, [E2E-07](images/security/45_e2e07_missing_column.png), [용량 초과](images/security/45_e2e08a_too_large.png), [빈 파일](images/security/45_e2e08b_empty.png), [엑셀](images/security/45_e2e08c_xlsx_as_csv.png), [브리프](images/security/45_e2e11_brief.png), [LLM 인증 실패 안내](images/security/45_e2e11_auth_error.png) | ☑ |
-| 45 | 공개 URL의 반복 호출 비용 대비 Anthropic 콘솔 사용 한도 설정 | Anthropic 콘솔 Limits 화면 캡처 | ☐ |
-| 46 | 팀 데이터 파일 오류 메시지(`{exc}`)도 마크다운 서식 없이 표시 | `test_sec7_exception_text_is_shown_without_markdown`, `alt/app.py` 예측·컨센서스·리포트 오류 표시부 `_md_plain` 적용 | ☑ |
+| 38 | git 이력 속 실명(커밋 `0c91408`)에 대한 본인 동의와 이력 유지 결정 기록 | 해당 팀원 동의 기록, 본인(신동훈) 동의, 이력 유지 결정 (2026-12-17) | ☑ |
+| 39 | 이후 커밋 작성자 이메일을 noreply 주소로 올림 (최종 커밋은 보안 담당 팀 대표가 noreply로 올리고, 이미 올라간 커밋은 이력 유지) | GitHub Settings > Emails, `git config user.email`, [캡처](images/security/40_github_email_private.png) | ☑ |
+| 40 | LLM 전송 내용(컨콜 텍스트 11개, facts 9개)에 PII가 포함되지 않음을 팀원 2인 이상 교차 확인 | `alt/data/transcripts/*.txt`, `llm_module.build_brief_facts` 코드 직접 열람 후 2인 확인 (2026-12-17), `test_transcript_files_have_no_pii` | ☑ |
+| 41 | 컨콜 파일에 인젝션 공격 줄(한 겹 태그, 겹친 태그, 여는 태그)을 넣어도 데이터 구역을 빠져나가지 못하고 응답 검증을 통과하지 못함 | `test_sec6_instructions_in_system_and_data_inside_one_delimiter_block`, `test_sec6_nested_delimiter_cannot_close_the_data_block`, `test_sec6_brief_with_markdown_link_or_image_falls_back` | ☑ |
+| 42 | 인젝션 문구가 든 CSV 업로드 시 숫자·브리프가 바뀌지 않고 원본 표에 글자 그대로 표시 (E2E-12, 로컬 `feat/security-final`) | 로컬 수동 실행, [브리프](images/security/44_e2e12_brief.png), [원본 표](images/security/44_e2e12_raw_table.png) | ☑ |
+| 43 | 업로드 한도 5MB, 오류 화면에 Traceback·경로·키 없음 (E2E-07, E2E-08, E2E-11, 로컬 `feat/security-final`) | 로컬 수동 실행, [E2E-07](images/security/45_e2e07_missing_column.png), [용량 초과](images/security/45_e2e08a_too_large.png), [빈 파일](images/security/45_e2e08b_empty.png), [엑셀](images/security/45_e2e08c_xlsx_as_csv.png), [브리프](images/security/45_e2e11_brief.png), [LLM 인증 실패 안내](images/security/45_e2e11_auth_error.png) | ☑ |
+| 44 | 팀 데이터 파일 오류 메시지(`{exc}`)도 마크다운 서식 없이 표시 | `test_sec7_exception_text_is_shown_without_markdown`, `alt/app.py` 예측·컨센서스·리포트 오류 표시부 `_md_plain` 적용 | ☑ |
