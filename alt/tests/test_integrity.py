@@ -155,7 +155,6 @@ def test_int2_requirements_pinned_and_cover_imports():
 # =============================================================================
 # I-3 README
 # =============================================================================
-@pytest.mark.xfail(strict=True, reason="I-3: 저장소 최상위 README.md가 아직 없다 (alt/README.md는 앱 설명만 있음)")
 def test_int3_root_readme_has_required_sections():
     """저장소 첫 화면(최상위 README.md)에 앱 소개, 실행 방법, 팀원 역할, 배포 URL이 있다."""
     readme = REPO_ROOT / "README.md"
