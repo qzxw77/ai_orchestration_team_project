@@ -736,8 +736,6 @@ def test_sec7_llm_failure_shows_cause_without_exception_text(tmp_path, monkeypat
         _assert_no_internal_details(_screen_text(app), tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-08): 업로드 오류 상자가 파일 이름과 열 이름을 마크다운으로 그려 링크가 "
-                                       "만들어진다. app._show_upload_error에서 이스케이프한 뒤 이 표시를 지운다")
 def test_sec7_upload_error_does_not_render_file_content_as_markdown(tmp_path, monkeypatch):
     """사용자 파일에서 온 글자(파일 이름, 열 이름)는 오류 상자에서 서식이나 링크가 되지 않는다 (이다현 점검 16번 보완)."""
     content = "[여기를 누르세요](https://example.com),b\n1,2\n".encode("utf-8")

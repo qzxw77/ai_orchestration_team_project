@@ -17,7 +17,7 @@
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ✖ | 5절, `test_sec5_*`, `test_upload_backend.py` | N2 설정, N5 |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
-| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | 7-b, N3, N4 수정 |
+| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N3, N4 수정 |
 | 8 | 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 | ☑ | 8절, `test_sec8_*` 2개, `test_llm_module.py` | N1 운영 확인 |
 
 5번은 앱 코드의 검증은 모두 통과하지만, Streamlit 서버 업로드 상한(N2)이 기본값 200MB라 ✖로 둔다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
@@ -36,7 +36,7 @@
 | ☑ 6-a | 데이터 속 구분자를 바뀐 것이 없을 때까지 반복해서 지운다 (2026-12-17) | `llm_module._build_user_message` 176행 | `test_sec6_nested_delimiter_cannot_close_the_data_block` | 이다현 15 |
 | ☑ 6-b | 브리프 검증에 마크다운 링크, 이미지, URL, HTML 태그 검사를 더해 `validation_failed`로 처리 (2026-12-17) | `llm_module.generate_brief_detail` 583행 | `test_sec6_brief_with_markdown_link_or_image_falls_back` | 이다현 16 |
 | ☑ 7-a | 예상하지 못한 예외를 실행 순서 구역 한 곳에서 잡아 일반 안내만 보이고 Traceback은 로그로만 남긴다. `test_app_screens.py` AP04와 `test_regression.py` RG32(`except Exception` 금지)에 이 한 곳을 예외로 반영 (2026-12-17) | `app.py` 실행 순서 구역 831~836행 | `test_sec7_unexpected_error_shows_generic_message_only` | 초안 |
-| ✖ 7-b | 업로드 오류 상자의 파일 이름과 원인 문장을 마크다운 이스케이프 | `app._show_upload_error` 146~154행 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 이다현 16 보완 |
+| ☑ 7-b | 업로드 오류 상자의 파일 이름과 원인 문장을 마크다운 이스케이프. 같은 파일 이름이 들어가는 '새로 반영된 자료 없음' 경고와 반영 행 수 캡션도 함께 (2026-12-17) | `app._show_upload_error` 146~154행, `app._md_plain` | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 이다현 16 보완 |
 | ✖ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
 | ✖ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 | `backend.read_uploaded_csv` 317~318행 | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
 | ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
@@ -174,7 +174,7 @@
 | LLM 실패 | `test_sec7_llm_failure_shows_cause_without_exception_text` (E2E-11) | ☑ 인증 오류의 예외 문장에 키를 섞어 넣어도 화면에는 원인별 안내와 "상태: auth"만 보인다 |
 | 컨센서스, 리포트 파일 오류 | `test_app_screens.py` AP03 | ☑ 파일 이름과 원인만 보이고 다른 구역은 계속 그린다 |
 | ☑ 7-a 예상하지 못한 예외 | `test_sec7_unexpected_error_shows_generic_message_only` | 조치 전에는 ValueError, FileNotFoundError만 잡고 나머지는 그대로 두어 Streamlit이 예외 종류와 Traceback(서버 경로 포함)을 화면에 그렸다. 지금은 실행 순서 구역의 `try` 한 곳이 잡아 "예상하지 못한 오류로 화면 표시 중단" 안내만 보이고 Traceback은 `logging`(로컬 터미널, Cloud 로그)에만 남는다. 그 앞에서 이미 그린 구역은 화면에 남는다 (2026-12-17) |
-| ✖ 7-b 오류 상자 속 사용자 글자 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 파일 이름과 열 이름이 `st.error` 마크다운에 그대로 들어가 `[글자](https://...)`가 링크로 그려진다. HTML은 실행되지 않는다(`unsafe_allow_html` 없음) |
+| ☑ 7-b 오류 상자 속 사용자 글자 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 조치 전에는 파일 이름과 열 이름이 `st.error` 마크다운에 그대로 들어가 `[글자](https://...)`가 링크로 그려졌다. 지금은 `_md_plain`이 ASCII 문장부호를 `\`로 이스케이프하고 줄바꿈을 공백으로 바꿔 글자 그대로 보인다 (링크, 이미지, 굵게, 제목, `:red[...]`, `$수식$`, HTML 엔티티를 CommonMark 렌더러로 확인). 업로드 경고와 캡션의 파일 이름도 같다. HTML은 원래 실행되지 않는다(`unsafe_allow_html` 없음) (2026-12-17) |
 | ✖ N3 CSV 형식 오류 원문 | `test_sec7_csv_parser_error_hides_library_message` | 쉼표 개수가 맞지 않는 CSV를 올리면 원인 문장에 `Error tokenizing data. C error: Expected 2 fields in line 3, saw 4`가 붙는다. 내부 라이브러리 메시지이고 영어라 사용자가 고칠 방법을 알기 어렵다 |
 | ✖ N4 LLM 안내 속 설정 이름 | `test_sec7_llm_messages_hide_internal_setting_names` | 키 없음, 인증 오류, 모델명 오류 안내가 외부 사용자에게 `.env의 ANTHROPIC_API_KEY`, `.env의 LLM_MODEL`을 보여 준다. 키 값은 아니지만 배포 화면에서는 내부 설정 정보이고 사용자가 할 수 있는 일도 없다 |
 
@@ -225,7 +225,7 @@
 | 이다현 13 | .env.example 기본값이 과금 쪽 | 3 | 3-c 팀 결정 |
 | 이다현 14 | 자동 수집 브랜치의 Secrets 안내 | 3 | ☐ 3-b |
 | 이다현 15 | 겹친 구분자 탈출 | 6 | ☑ 6-a |
-| 이다현 16 | 브리프 마크다운 링크, 이미지 / 업로드 오류 상자 마크다운 | 6, 7 | ☑ 6-b, ✖ 7-b |
+| 이다현 16 | 브리프 마크다운 링크, 이미지 / 업로드 오류 상자 마크다운 | 6, 7 | ☑ 6-b, ☑ 7-b |
 | 이다현 17 | git 이력의 실명 / 확인자 ID 형식 | 4 | ☐ 4-d, 선택 4-h |
 | 이다현 18 | PII 테스트가 PR에서 돌지 않음 | 4 | ☑ 4-g |
 | 이다현 19 | 컨콜 파일 길이 상한 | 5 | F절 한계 |
@@ -321,7 +321,7 @@
 | 7 | `test_sec7_bad_upload_shows_cause_and_fix_only` (3개) | 업로드 오류 화면에 내부 정보 없음, 저장 안 함 (AppTest) | |
 | 7 | `test_sec7_forecast_file_errors_hide_internal_paths` (2개) | 예측 자료 오류 화면에 경로 없음 (AppTest) | |
 | 7 | `test_sec7_llm_failure_shows_cause_without_exception_text` | LLM 예외 문장과 키가 화면에 없음, 버튼 없음 (AppTest) | |
-| 7 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 파일 이름, 열 이름 속 마크다운이 글자 그대로 보임 | xfail 7-b |
+| 7 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 파일 이름, 열 이름 속 마크다운이 글자 그대로 보임 | 7-b (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_unexpected_error_shows_generic_message_only` | 예상하지 못한 예외에도 일반 안내만, Traceback 없음 | 7-a (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_csv_parser_error_hides_library_message` | 신규. 쉼표 개수가 맞지 않는 CSV의 오류 메시지가 `CSV 형식 오류:`로 시작하고 `Error tokenizing`, `C error`가 없음 | xfail N3 |
 | 7 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규. `LLM_STATUS_MESSAGES`의 모든 문구에 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL`, `USE_MOCK`이 없음 | xfail N4 |

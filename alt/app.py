@@ -121,12 +121,12 @@ def load_upload() -> dict:
             else "- 저장된 수출 자료도 없음 → 아래 지표와 차트가 비어 있을 수 있음"
         )
         st.warning(
-            f"**{uploaded.name}: 새로 반영된 자료 없음**\n\n"
+            f"**{_md_plain(uploaded.name)}: 새로 반영된 자료 없음**\n\n"
             "- 원인: 이천시, 청주시 메모리 반도체(HS 854232) 행 없음\n" + stored_note
         )
     else:
         st.caption(
-            f"{uploaded.name} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
+            f"{_md_plain(uploaded.name)} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
         )
     return upload
 
@@ -143,14 +143,30 @@ _UPLOAD_ERROR_HINTS = {
 }
 
 
+# 사용자 파일에서 온 글자(파일 이름, 열 이름)를 마크다운 문법이 아닌 글자 그대로 보이게 할 문자 (보안 체크리스트 7-b).
+# CommonMark는 모든 ASCII 문장부호의 \ 이스케이프를 허용하므로 보이는 글자는 같다.
+# Streamlit 전용 문법(:red[...], :material/...:, $수식$)과 HTML 엔티티(&lt;)도 함께 막는다
+_MD_PLAIN_TABLE = str.maketrans(
+    {char: "\\" + char for char in "\\`*_{}[]()#+-.!|<>~$:=&"} | {"\n": " ", "\r": " "}
+)
+
+
+def _md_plain(text: object) -> str:
+    """사용자 파일에서 온 글자를 마크다운에 넣을 때 링크, 서식이 되지 않게 이스케이프한다. 줄바꿈은 공백으로 바꾼다."""
+    return str(text).translate(_MD_PLAIN_TABLE)
+
+
 def _show_upload_error(file_name: str, exc: ValueError) -> None:
-    """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다)."""
+    """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다).
+
+    파일 이름과 원인 문장(사용자 파일의 열 이름이 들어 있음)은 _md_plain으로 이스케이프해 글자 그대로 보인다.
+    """
     message = str(exc)
     hint = next(
         (text for prefix, text in _UPLOAD_ERROR_HINTS.items() if message.startswith(prefix)),
         "파일 내용과 형식 확인",
     )
-    st.error(f"**{file_name} 처리 실패**\n\n- 원인: {message}", icon="🚫")
+    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {_md_plain(message)}", icon="🚫")
     st.markdown(f"- 고치는 방법: {hint}\n- 이 파일 내용은 저장하지 않음 → 고친 파일을 다시 업로드")
 
 
