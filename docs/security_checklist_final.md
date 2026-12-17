@@ -58,5 +58,17 @@
 | I-5 | GitHub PR 이력(병합된 PR 목록과 리뷰 기록)이 그대로 남아 있음 | GitHub 저장소 Pull requests > Closed 29개 (모두 병합, 병합 없이 닫은 PR 0개, 2026-12-17), [PR 상세 캡처](images/integrity/I5_pr_detail.png) | ☑ |
 | I-6 | pytest 전체 통과 캡처가 `docs/`에 있음 | `test_int6_pytest_capture_in_docs`, `docs/images/security/36_pytest_all_pass.png` | ☑ |
 | I-7 | 통합 테스트 시나리오 E2E-01~12 실행 기록 전 건(실행일, 실행 환경, 실제 결과, Pass/Fail, 조치)이 `docs/`에 있음 | `test_int7_e2e_results_cover_all_scenarios`, `docs/integration_test_results.md` | ☐ |
-| I-8 | 교차 테스트 이슈(#30~#36) 목록과 이슈별 조치 내용(또는 미조치 사유)이 `docs/`에 있음 | `test_int8_cross_test_issues_have_actions`, `docs/cross_test_issues.md` | ☐ |
+| I-8 | 교차 테스트 이슈(#30~#36) 목록과 이슈별 조치 내용(또는 미조치 사유)이 `docs/`에 있음 | `test_int8_cross_test_issues_have_actions`, 아래 '교차 테스트 이슈와 조치 내역' 표 | ☑ |
 | I-9 | `docs/` 문서의 상대 링크와 캡처 이미지가 모두 실제 파일을 가리킴 | `test_int9_docs_links_resolve` | ☑ |
+
+## 교차 테스트 이슈와 조치 내역 (I-8)
+
+| 이슈 | 제목 | 분류 | 조치 내용 | 상태 |
+|---|---|---|---|---|
+| [#30](https://github.com/qzxw77/ai_orchestration_team_project/issues/30) | 매출 추정 결과의 신뢰도 및 분석 한계 안내 보완 제안 | Suggestion | 예상 범위, 반영 수출 개월 수, 사후 검증 결과는 이미 예측 구역 지표와 툴팁에 표시된다. 판단불가 사유 문구와 적중률 기준선 비교 안내는 화면 구조를 바꿔야 해 최종 시연 일정상 다음 개선 과제로 남긴다 | 미조치 (사유 기재) |
+| [#31](https://github.com/qzxw77/ai_orchestration_team_project/issues/31) | 데이터 업로드 없이도 분석 결과를 확인할 수 있도록 개선 제안 | Suggestion | 업로드로 분석을 시작하는 흐름은 설계(1장)의 핵심 사용 시나리오라 유지한다. 처음 쓰는 사용자를 위해 업로드 안내에 예시 파일(`samples/exports_normal.csv`) 위치를 적어 두었다 | 미조치 (설계 유지) |
+| [#32](https://github.com/qzxw77/ai_orchestration_team_project/issues/32) | 전문 용어 설명 및 핵심 분석 결과의 전달 방식 개선 제안 | Suggestion | 주요 대상 사용자는 증권사 리포트를 읽는 투자자라 용어는 유지한다. 쉬운 용어 설명과 핵심 결론 상단 배치는 다음 개선 과제로 남긴다 | 미조치 (사유 기재) |
+| [#33](https://github.com/qzxw77/ai_orchestration_team_project/issues/33) | CSV 필수 열 누락 시 오류 메시지 개선 제안.md | Minor | #35와 같은 제안을 첨부 파일로 올린 중복 이슈다. 작성자가 닫고 #35로 다시 올렸다 | 중복으로 닫힘 (#35에서 처리) |
+| [#34](https://github.com/qzxw77/ai_orchestration_team_project/issues/34) | CSV 필수 열 누락 시 오류 메시지 개선 제안 | Minor | #35와 같은 제안의 중복 이슈다. 작성자가 닫고 #35로 다시 올렸다 | 중복으로 닫힘 (#35에서 처리) |
+| [#35](https://github.com/qzxw77/ai_orchestration_team_project/issues/35) | CSV 필수 열 누락 시 오류 메시지 개선 제안 | Minor | 필수 열이 빠진 파일은 정상적으로 거부하고 저장하지 않는다. 오류 상자 아래 '고치는 방법'에 원자료 열 이름(`priodTitle`, `sggNm`, `expUsdAmt`)을 함께 안내한다. 원인 줄의 내부 이름 `export_usd`를 원자료 이름으로 바꾸는 것은 함수 명세(3장)와 테스트를 함께 바꿔야 해 다음 개선 과제로 남긴다 | 미조치 (대체 안내 있음) |
+| [#36](https://github.com/qzxw77/ai_orchestration_team_project/issues/36) | 일부 그래프 전달 방식 개선 제안 | Minor | 같은 날 발간된 리포트가 많아 증권사 이름이 겹친다. 증권사별 값은 그래프 아래 표에 모두 있어 확인할 수 있다. 라벨 겹침 정리는 다음 개선 과제로 남긴다 | 미조치 (대체 확인 수단 있음) |

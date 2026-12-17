@@ -52,7 +52,7 @@ E2E_IDS = tuple(f"E2E-{n:02d}" for n in range(1, 13))
 E2E_RESULTS = DOCS_DIR / "integration_test_results.md"
 # I-8: 교차 테스트로 접수된 이슈 (2026-12-17 GitHub 이슈 목록 기준, 33·34는 35와 같은 제안)
 CROSS_TEST_ISSUES = (30, 31, 32, 33, 34, 35, 36)
-CROSS_TEST_DOC = DOCS_DIR / "cross_test_issues.md"
+CROSS_TEST_DOC = DOCS_DIR / "security_checklist_final.md"  # 무결성 파트의 '교차 테스트 이슈와 조치 내역' 표
 
 
 def _python_files() -> list[Path]:
@@ -204,10 +204,9 @@ def test_int7_e2e_results_cover_all_scenarios():
     assert problems == {}
 
 
-@pytest.mark.xfail(strict=True, reason="I-8: docs/cross_test_issues.md(교차 테스트 이슈와 조치)가 아직 없다")
 def test_int8_cross_test_issues_have_actions():
-    """교차 테스트 이슈가 모두 docs에 있고, 이슈마다 조치 내용(또는 미조치 사유)과 상태가 적혀 있다."""
-    assert CROSS_TEST_DOC.is_file(), "docs/cross_test_issues.md 없음"
+    """교차 테스트 이슈가 모두 체크리스트 무결성 파트에 있고, 이슈마다 조치 내용(또는 미조치 사유)과 상태가 적혀 있다."""
+    assert CROSS_TEST_DOC.is_file(), "docs/security_checklist_final.md 없음"
     rows = {}
     for row in _md_table_rows(CROSS_TEST_DOC.read_text(encoding="utf-8")):
         found = re.fullmatch(r"\[?#(\d+)\]?(\(.*\))?", row[0])
