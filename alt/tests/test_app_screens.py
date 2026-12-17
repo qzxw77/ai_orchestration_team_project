@@ -6,6 +6,7 @@ backend는 가져올 때 data 폴더를 정하므로, 실행 동안만 backend�
 """
 
 import ast
+import re
 import shutil
 import sys
 import textwrap
@@ -122,7 +123,8 @@ def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
     app = _run_app(tmp_path, monkeypatch, reports_text=REPORTS_HEADER.strip() + ",목표주가\n")
     assert not app.exception
     errors = "\n".join(error.value for error in app.error)
-    assert "리포트 파일 읽기 실패" in errors and "허용되지 않은 열: 목표주가" in errors
+    shown = re.sub(r"\\(.)", r"\1", errors)  # 예외 문장은 _md_plain으로 이스케이프되므로 화면에 보이는 글자로 비교한다
+    assert "리포트 파일 읽기 실패" in errors and "허용되지 않은 열: 목표주가" in shown
     assert "--check-reports" in errors
     assert "판정" in {metric.label for metric in app.metric}
     assert len(_dataframe_with(app, "기준일")) == 16

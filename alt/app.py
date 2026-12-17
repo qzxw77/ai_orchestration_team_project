@@ -274,8 +274,8 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
         st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
-    else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이라 그대로 보여 준다
-        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: {exc}", icon="🚫")
+    else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이다. 파일 값이 섞일 수 있어 서식 없이 보여 준다
+        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: {_md_plain(exc)}", icon="🚫")
         st.markdown("- 확인할 곳: `data/actuals.csv` 형식, `data/transcripts/` 컨콜 파일 인코딩")
     st.markdown("- 파일 수정 후 사이드바 '최신 자료로 다시 예측' 클릭")
 
@@ -375,7 +375,7 @@ def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
         return None
     except ValueError as exc:
         if show_errors:
-            st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/consensus.csv", icon="🚫")
+            st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {_md_plain(exc)}\n- 확인할 곳: data/consensus.csv", icon="🚫")
         return None
 
 
@@ -615,7 +615,7 @@ def _load_reports_view(result: dict, show_errors: bool) -> dict | None:
     except ValueError as exc:
         if show_errors:
             st.error(
-                f"**리포트 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/reports.csv "
+                f"**리포트 파일 읽기 실패**\n\n- 원인: {_md_plain(exc)}\n- 확인할 곳: data/reports.csv "
                 "(`python backend.py --check-reports`로 같은 검사를 커밋 전에 돌릴 수 있음)",
                 icon="🚫",
             )

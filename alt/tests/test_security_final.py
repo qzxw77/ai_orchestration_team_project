@@ -786,6 +786,28 @@ def test_sec7_llm_messages_hide_internal_setting_names():
     assert {status: names for status, names in leaked.items() if names} == {}
 
 
+def _unescaped_exception_fields(source: str) -> list[int]:
+    """st.* 출력 호출 속 f-string에서 예외 변수(exc)를 _md_plain 없이 그대로 넣은 줄 번호."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "st"):
+            continue
+        for arg in node.args:
+            for part in ast.walk(arg):
+                if (isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name)
+                        and part.value.id == "exc"):
+                    lines.append(part.lineno)
+    return sorted(lines)
+
+
+def test_sec7_exception_text_is_shown_without_markdown():
+    """팀 data 파일 오류(예측, 컨센서스, 리포트)의 예외 문장도 _md_plain을 거쳐 링크나 서식이 되지 않는다."""
+    source = (ALT_DIR / "app.py").read_text(encoding="utf-8")
+    assert _unescaped_exception_fields(source) == []
+    assert _unescaped_exception_fields('st.error(f"원인: {exc}")') == [1], "검사기가 그대로 넣은 예외를 잡지 못한다"
+
+
 # =============================================================================
 # 8번: 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 있다
 # =============================================================================
