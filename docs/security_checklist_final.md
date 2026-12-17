@@ -46,3 +46,17 @@
 | 42 | 인젝션 문구가 든 CSV 업로드 시 숫자·브리프가 바뀌지 않고 원본 표에 글자 그대로 표시 (E2E-12, 로컬 `feat/security-final`) | 로컬 수동 실행, [브리프](images/security/44_e2e12_brief.png), [원본 표](images/security/44_e2e12_raw_table.png) | ☑ |
 | 43 | 업로드 한도 5MB, 오류 화면에 Traceback·경로·키 없음 (E2E-07, E2E-08, E2E-11, 로컬 `feat/security-final`) | 로컬 수동 실행, [E2E-07](images/security/45_e2e07_missing_column.png), [용량 초과](images/security/45_e2e08a_too_large.png), [빈 파일](images/security/45_e2e08b_empty.png), [엑셀](images/security/45_e2e08c_xlsx_as_csv.png), [브리프](images/security/45_e2e11_brief.png), [LLM 인증 실패 안내](images/security/45_e2e11_auth_error.png) | ☑ |
 | 44 | 팀 데이터 파일 오류 메시지(`{exc}`)도 마크다운 서식 없이 표시 | `test_sec7_exception_text_is_shown_without_markdown`, `alt/app.py` 예측·컨센서스·리포트 오류 표시부 `_md_plain` 적용 | ☑ |
+
+# 무결성 검증 (제출물 2)
+
+| 번호 | 점검 내용 | 점검 근거 (테스트·명령) | 확인 |
+|---|---|---|---|
+| I-1 | 앱 전체 소스코드(진입점, 모듈, 프롬프트, `.env.example`)가 저장소에 있고 파이썬 파일이 문법 오류 없이 컴파일됨 | `test_int1_source_files_present_and_compile` | ☐ |
+| I-2 | `requirements.txt`에 앱이 import하는 외부 패키지가 모두 있고 모든 줄이 `==`로 버전 고정됨 | `test_int2_requirements_pinned_and_cover_imports` | ☐ |
+| I-3 | 저장소 최상위 `README.md`에 앱 소개, 실행 방법, 팀원 역할, 배포 URL이 있음 | `test_int3_root_readme_has_required_sections` | ☐ |
+| I-4 | Git 커밋 히스토리가 squash·재작성 없이 보존됨 (커밋 100개 이상, PR 병합 커밋 10개 이상, 작성자 4명 이상) | `test_int4_git_history_and_pr_merges_are_preserved`, `git log --merges --oneline` | ☐ |
+| I-5 | GitHub PR 이력(병합된 PR 목록과 리뷰 기록)이 그대로 남아 있음 | GitHub 저장소 Pull requests > Closed 화면 캡처 | ☐ |
+| I-6 | pytest 전체 통과 캡처가 `docs/`에 있음 | `test_int6_pytest_capture_in_docs`, `docs/images/security/36_pytest_all_pass.png` | ☐ |
+| I-7 | 통합 테스트 시나리오 E2E-01~12 실행 기록 전 건(실행일, 실행 환경, 실제 결과, Pass/Fail, 조치)이 `docs/`에 있음 | `test_int7_e2e_results_cover_all_scenarios`, `docs/integration_test_results.md` | ☐ |
+| I-8 | 교차 테스트 이슈(#30~#36) 목록과 이슈별 조치 내용(또는 미조치 사유)이 `docs/`에 있음 | `test_int8_cross_test_issues_have_actions`, `docs/cross_test_issues.md` | ☐ |
+| I-9 | `docs/` 문서의 상대 링크와 캡처 이미지가 모두 실제 파일을 가리킴 | `test_int9_docs_links_resolve` | ☐ |
