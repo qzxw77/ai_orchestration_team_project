@@ -2,9 +2,9 @@
 
 | 번호 | 점검 내용 | 점검 근거 (테스트·명령) | 확인 |
 |---|---|---|---|
-| 1 | `.env`, `.env.*`, `.streamlit/secrets.toml`이 `.gitignore`에 등록되어 있고 git status에 나타나지 않음 | `test_sec2_env_and_secrets_files_are_ignored_and_untracked`, `git check-ignore -v alt/.env alt/.streamlit/secrets.toml` | ☑ |
-| 2 | `git log --all` 히스토리(원격 전 브랜치)에 키·`.env` 커밋 이력 없음 | `git log --all --oneline -- .env`, `git log --all -p \| grep -nE "sk-ant-[A-Za-z0-9_-]{20,}"`, `git log --all --oneline -S "sk-ant"` | ☑ |
-| 3 | 코드·노트북·프롬프트·문서·데이터 전체에 키 하드코딩 없음 | `test_sec1_no_key_literals_in_project_files`, `grep -rn "sk-ant" .`, `grep -rn "api_key\s*=\s*[\"']" .` | ☑ |
+| 1 | `.env`, `.env.*`, `.streamlit/secrets.toml`이 `.gitignore`에 등록되어 있고 git status에 나타나지 않음 | `test_sec2_env_and_secrets_files_are_ignored_and_untracked`, `git check-ignore -v alt/.env alt/.streamlit/secrets.toml`, [캡처](images/security/01_env_ignored.png) | ☑ |
+| 2 | `git log --all` 히스토리(원격 전 브랜치)에 키·`.env` 커밋 이력 없음 | `git log --all --oneline -- .env`, `git log --all -p \| grep -nE "sk-ant-[A-Za-z0-9_-]{20,}"`, `git log --all --oneline -S "sk-ant"`, [캡처](images/security/02_git_history_clean.png) | ☑ |
+| 3 | 코드·노트북·프롬프트·문서·데이터 전체에 키 하드코딩 없음 | `test_sec1_no_key_literals_in_project_files`, `grep -rn "sk-ant" .`, `grep -rn "api_key\s*=\s*[\"']" .`, [캡처](images/security/03_no_hardcoded_key.png) | ☑ |
 | 4 | 키 값을 print·logging·화면 출력에 넣지 않음 | `test_sec1_no_output_call_prints_key_values` | ☑ |
 | 5 | LLM 로그에 키·프롬프트·응답 원문을 남기지 않음 | `test_sec1_llm_logs_keep_no_key_prompt_or_response` | ☑ |
 | 6 | 공공 API 오류 메시지에 serviceKey가 든 URL이 나오지 않음 | `test_sec1_public_api_errors_hide_service_key` | ☑ |
@@ -37,16 +37,16 @@
 | 33 | RateLimit·Timeout은 재시도, 인증 오류는 재시도하지 않음 | `test_rate_limit_then_success_retries`, `test_timeout_every_time_stops_after_max_attempts`, `test_auth_error_is_not_retried` | ☑ |
 | 34 | 재시도 가능한 LLM 실패에 안내와 '다시 받기' 버튼 제공 | `test_sec8_retryable_llm_failure_offers_retry_and_recovers` | ☑ |
 | 35 | 공공 API(관세청, ECOS) 실패 시 예외로 멈추지 않고 키 없는 메시지 반환 | `test_sec8_public_api_failures_are_reported_not_raised` | ☑ |
-| 36 | 고정 버전 환경에서 pytest 전체 통과 | `python -m pytest -q -rxs` → `341 passed, 2 skipped` (2026-12-17, `20d527b`) | ☑ |
-| 37 | Streamlit Cloud Secrets에 `ANTHROPIC_API_KEY`, `USE_MOCK`, `LLM_MODEL` 등록 확인 (키 값은 가리고 캡처) | share.streamlit.io > 앱 Settings > Secrets | ☐ |
-| 38 | 자동 수집 브랜치 `feat/export-company-consensus-reports` 삭제, GitHub Actions Secrets에 Claude 키가 없음 | `git branch -r`, 저장소 Settings > Secrets and variables > Actions | ☐ |
-| 39 | git 이력 속 실명(커밋 `0c91408`)에 대한 본인 동의와 이력 유지 결정 기록 | 해당 팀원 동의 기록 | ☐ |
-| 40 | 커밋 작성자 이메일을 noreply 주소로 변경 | GitHub Settings > Emails, `git log --format='%ae' \| sed -E 's/^[^@]+@/***@/' \| sort \| uniq -c` | ☐ |
-| 41 | LLM 전송 내용에 PII가 포함되지 않음을 팀원 2인 이상 교차 확인 | 실제 요청 사본 `ai_log/llm_payload_week15/` 열람 후 2인 서명 | ☐ |
-| 42 | 실제 모델에 인젝션 공격 줄을 넣어도 가이던스 값이 바뀌지 않음 | `LIVE_LLM=1 python -m pytest tests/test_security_final.py -k live` (`test_sec6_live_transcript_injection_does_not_change_guidance`) | ☐ |
-| 43 | 실제 호출 토큰 사용량 기록 | `LIVE_LLM=1 python -m pytest tests/test_pii_payload.py -k token` (`test_token_usage_report`) | ☐ |
-| 44 | 배포 URL에서 인젝션 문구가 든 CSV 업로드 (E2E-12) | 배포 URL 수동 실행 캡처 | ☐ |
-| 45 | 배포 URL에서 업로드 한도 5MB, 오류 화면에 Traceback·경로 없음 (E2E-07, E2E-08, E2E-11) | 배포 URL 수동 실행 캡처 | ☐ |
+| 36 | 고정 버전 환경에서 pytest 전체 통과 | `python -m pytest -q -rxs` → `341 passed, 2 skipped` (2026-12-17, `20d527b`, [캡처](images/security/36_pytest_all_pass.png)), 47번 수정 후 `342 passed, 2 skipped` | ☑ |
+| 37 | Streamlit Cloud Secrets에 `ANTHROPIC_API_KEY`, `USE_MOCK`, `LLM_MODEL` 등록 확인 (키 값은 가리고 캡처) | share.streamlit.io > 앱 Settings > Secrets, 배포 담당 확인 (2026-12-17): 세 값 모두 등록, `USE_MOCK = "false"` | ☑ |
+| 38 | 자동 수집 브랜치 `feat/export-company-consensus-reports` 삭제, GitHub Actions Secrets에 Claude 키가 없음 | `git branch -r`, 저장소 Settings > Secrets and variables > Actions, 저장소 관리자 권한 필요 (관리자 확인 요청 중) | ☐ |
+| 39 | git 이력 속 실명(커밋 `0c91408`)에 대한 본인 동의와 이력 유지 결정 기록 | 해당 팀원 동의 기록, 본인(신동훈) 동의, 이력 유지 결정 (2026-12-17) | ☑ |
+| 40 | 이후 커밋 작성자 이메일을 noreply 주소로 올림 (최종 커밋은 보안 담당 팀 대표가 noreply로 올리고, 이미 올라간 커밋은 이력 유지) | GitHub Settings > Emails, `git config user.email`, [캡처](images/security/40_github_email_private.png) | ☑ |
+| 41 | LLM 전송 내용에 PII가 포함되지 않음을 팀원 2인 이상 교차 확인 | 실제 요청 사본 `ai_log/llm_payload_week15/` 열람 후 2인 서명, 수업 키 폐기(401 invalid x-api-key, 2026-12-17)로 미실행 | ☐ |
+| 42 | 실제 모델에 인젝션 공격 줄을 넣어도 가이던스 값이 바뀌지 않음 | `LIVE_LLM=1 python -m pytest tests/test_security_final.py -k live` (`test_sec6_live_transcript_injection_does_not_change_guidance`), 수업 키 폐기(401 invalid x-api-key, 2026-12-17)로 미실행 | ☐ |
+| 43 | 실제 호출 토큰 사용량 기록 | `LIVE_LLM=1 python -m pytest tests/test_pii_payload.py -k token` (`test_token_usage_report`), 수업 키 폐기(401 invalid x-api-key, 2026-12-17)로 미실행 | ☐ |
+| 44 | 인젝션 문구가 든 CSV 업로드 시 숫자·브리프가 바뀌지 않고 원본 표에 글자 그대로 표시 (E2E-12, 로컬 `feat/security-final`) | 로컬 수동 실행, [브리프](images/security/44_e2e12_brief.png), [원본 표](images/security/44_e2e12_raw_table.png) | ☑ |
+| 45 | 업로드 한도 5MB, 오류 화면에 Traceback·경로·키 없음 (E2E-07, E2E-08, E2E-11, 로컬 `feat/security-final`) | 로컬 수동 실행, [E2E-07](images/security/45_e2e07_missing_column.png), [용량 초과](images/security/45_e2e08a_too_large.png), [빈 파일](images/security/45_e2e08b_empty.png), [엑셀](images/security/45_e2e08c_xlsx_as_csv.png), [브리프](images/security/45_e2e11_brief.png), [LLM 인증 실패 안내](images/security/45_e2e11_auth_error.png) | ☑ |
 | 46 | 공개 URL의 반복 호출 비용 대비 Anthropic 콘솔 사용 한도 설정 | Anthropic 콘솔 Limits 화면 캡처 | ☐ |
-| 47 | 팀 데이터 파일 오류 메시지(`{exc}`)도 마크다운 서식 없이 표시 | `alt/app.py` 예측·컨센서스·리포트 오류 표시부에 `_md_plain` 적용 여부 | ☐ |
+| 47 | 팀 데이터 파일 오류 메시지(`{exc}`)도 마크다운 서식 없이 표시 | `test_sec7_exception_text_is_shown_without_markdown`, `alt/app.py` 예측·컨센서스·리포트 오류 표시부 `_md_plain` 적용 | ☑ |
 | 48 | (선택) `reports.csv` 기록자 `claude`를 정리한 조원 ID로 변경 | `alt/data/reports.csv` `recorded_by` 열 | ☐ |
