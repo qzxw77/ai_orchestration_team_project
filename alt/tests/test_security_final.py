@@ -470,8 +470,6 @@ def test_sec4_person_columns_hold_ids_not_names(name):
     assert bad == [], f"{name} 사람 열에 ID가 아닌 값 {len(bad)}종 (실명 금지, GitHub ID나 이니셜)"
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-08): .gitignore에 reports_pdf/ 규칙이 없다 (README는 제외한다고 안내). "
-                                       "규칙 추가 후 이 표시를 지운다")
 def test_sec4_report_pdfs_are_ignored(git_repo):
     """증권사 리포트 PDF(저작권, 애널리스트 연락처)는 각자 PC에만 두고 올리지 않는다."""
     assert _git("check-ignore", "-q", "reports_pdf/sample_report.pdf").returncode == 0

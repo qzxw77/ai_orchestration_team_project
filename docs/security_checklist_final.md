@@ -14,7 +14,7 @@
 | 1 | API 키가 코드, 노트북, 로그 출력 어디에도 하드코딩되어 있지 않다 | ☑ | 1절, `test_sec1_*` 5개 | 캡처 |
 | 2 | .env가 .gitignore에 등록되어 있고, 커밋 히스토리 전체에 .env 및 키 문자열이 존재하지 않는다 | ☑ | 2절, G절 명령, `test_sec2_*` | 재실행 캡처 |
 | 3 | 배포 환경의 키는 Streamlit Cloud Secrets(st.secrets)로만 주입된다 | ☐ | 3절, `test_sec3_*` 2개 | 3-a, 3-b, 3-c |
-| 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ✖ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-c 수정, 4-d~4-j |
+| 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ✖ | 5절, `test_sec5_*`, `test_upload_backend.py` | N2 설정, N5 |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ✖ | 6절, `test_sec6_*` | 6-a, 6-b 수정, 6-c, 6-d |
 | 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | 7-a, 7-b, N3, N4 수정 |
@@ -32,7 +32,7 @@
 
 | 번호 | 할 일 | 위치 | 확인 테스트 | 출처 |
 |---|---|---|---|---|
-| ✖ 4-c | 루트 `.gitignore`에 `**/reports_pdf/` 추가. `alt/README.md` 192행은 `.gitignore`가 `reports_pdf/`를 제외한다고 안내하지만 실제 규칙은 `*.xlsx`뿐이다 | `.gitignore` | `test_sec4_report_pdfs_are_ignored` | 부록 B 10 |
+| ☑ 4-c | 루트 `.gitignore`에 `**/reports_pdf/` 추가. `alt/README.md` 192행은 `.gitignore`가 `reports_pdf/`를 제외한다고 안내하지만 실제 규칙은 `*.xlsx`뿐이었다 (2026-12-17 추가) | `.gitignore` | `test_sec4_report_pdfs_are_ignored` | 부록 B 10 |
 | ✖ 6-a | 데이터 속 구분자를 바뀐 것이 없을 때까지 반복해서 지운다 | `llm_module._build_user_message` 176행 | `test_sec6_nested_delimiter_cannot_close_the_data_block` | 이다현 15 |
 | ✖ 6-b | 브리프 검증에 마크다운 링크, 이미지, URL, HTML 태그 검사를 더해 `validation_failed`로 처리 | `llm_module.generate_brief_detail` 583행 | `test_sec6_brief_with_markdown_link_or_image_falls_back` | 이다현 16 |
 | ✖ 7-a | 예상하지 못한 예외를 실행 순서 구역 한 곳에서 잡아 일반 안내만 보이고 Traceback은 로그로만 남긴다. `test_app_screens.py` AP04(`except Exception` 금지)에 이 한 곳을 예외로 반영 | `app.py` 실행 순서 구역 831~836행 | `test_sec7_unexpected_error_shows_generic_message_only` | 초안 |
@@ -41,7 +41,7 @@
 | ✖ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 | `backend.read_uploaded_csv` 317~318행 | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
 | ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
 | ✖ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행한다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`를 지운다 | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
-| ✖ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
+| ☑ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
 | 선택 4-h | 확인자, 기록자 열의 ID 형식을 로더에서도 검사한다 (한글 실명 거부). 지금도 `test_sec4_person_columns_hold_ids_not_names`가 커밋된 데이터를 PR마다 검사한다 | `data_loader.load_consensus` 464행, `load_reports` 494행 | CS08 옆 실명 거부 테스트 | 이다현 17 보완 |
 | 팀 결정 3-c | `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. `true`로 되돌릴지 정하고, 삭제된 기능인 '리포트 수집' 주석을 정리한다 | `alt/.env.example` | 파일 확인 | 이다현 13 |
 
@@ -110,15 +110,15 @@
 - 강의 3.6절은 코드에서 `st.secrets["ANTHROPIC_API_KEY"]` 한 가지로만 접근하라고 한다. 알트는 모듈과 CLI(`backend.py`, `convert_fnguide.py`)가 Streamlit 없이 돌아야 하므로(이들은 `streamlit`을 import하지 않음), 진입점 `app.py` 한 곳에서만 `st.secrets`를 읽어 환경 변수로 넘기고 모듈은 `os.getenv`로 읽는다. 배포본에는 `.env`가 없으므로(1, 2번) 배포 환경의 키 출처는 Secrets 하나다.
 - 3-c (이다현 13번): `alt/.env.example`의 `USE_MOCK=false`는 복사만 해도 실제 호출(과금)이 된다. 13주차 4번 근거는 `true`였다. 키 노출과는 별개라 팀 결정으로 남긴다. 배포는 Secrets 값을 쓰므로 영향이 없다.
 
-## 4. 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 ✖
+## 4. 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 ☐
 
 | 확인 | 방법 | 결과 | 의미 |
 |---|---|---|---|
 | 4-a 데이터 파일 | `test_sec4_repo_data_has_no_contact_patterns` | 0건 | `data/`(actuals, consensus 4,768행, reports 43행, fx, transcripts 11개), `samples/`, `prompts/`에 이메일, 전화번호, 주민등록번호 형식이 없다. CSV의 금액 칸은 뺀다 (13자리 금액이 주민등록번호 형식과 겹침). 검사기가 칸 속 연락처를 여전히 잡는지는 `test_sec4_data_scan_still_catches_contacts_in_csv_cells`가 본다 |
 | 4-b 사람 열 | `test_sec4_person_columns_hold_ids_not_names` | 통과 | `consensus.csv`는 기록자 `convert_fnguide.py`, 확인자 `SDH`(이니셜). `reports.csv`는 기록자 `claude`, 확인자 `hyeonmocho`(GitHub ID). 영문 ID, 이니셜, 스크립트 이름, `확인필요`만 허용한다 |
 | 4-f LLM 전송 | `test_pii_payload.py` 7개 | 6개 통과, 1개 skip (실제 호출 전용) | LLM으로 나가는 것은 코드가 만든 facts 9개와 팀이 쓴 컨콜 정리문뿐이고, 둘 다 PII 형식이 없다. 업로드 CSV에 심은 PII는 정제 결과에 남지 않는다 |
-| ✖ 4-c 리포트 PDF | `git check-ignore -v alt/reports_pdf/x.pdf` | 출력 없음 (무시되지 않음) | 지금 추적 중인 리포트 PDF는 없다. 증권사 리포트 원문(저작권, 애널리스트 연락처)이 실수로 커밋될 수 있으므로 규칙을 더한다 |
-| ✖ 4-g PII 테스트 위치 | `alt/tests/` 목록 | `test_pii_payload.py`가 `week13/`에만 있음 | PR마다 도는 pytest에 빠져 있다 (이다현 18번) |
+| ☑ 4-c 리포트 PDF | `git check-ignore -v alt/reports_pdf/x.pdf`, `test_sec4_report_pdfs_are_ignored` | `.gitignore:61:**/reports_pdf/` (무시됨) | 추적 중인 리포트 PDF는 없다. 증권사 리포트 원문(저작권, 애널리스트 연락처)이 실수로 커밋되지 않도록 규칙을 더했다 (2026-12-17) |
+| ☑ 4-g PII 테스트 위치 | `alt/tests/` 목록 | `alt/tests/test_pii_payload.py` (커밋 `3502aaa`) | PR마다 도는 pytest에 들어간다 (이다현 18번) |
 
 - 이름은 정규식으로 잡을 수 없으므로 C절 양식으로 두 사람이 직접 확인하고 서명한다 (13주차 9번과 같음).
 - 참고: `reports.csv`의 기록자 `claude`는 정리한 조원의 ID로 바꾸는 것을 권한다 (부록 B.5). PII는 아니고 기록 책임의 문제다.
@@ -219,7 +219,7 @@
 | 13주차 7 | LLM 응답 검증 | 6 | ✖ 6-b |
 | 13주차 8 | RateLimit, Timeout, 파싱 실패 처리 | 8, 7 | ☑ |
 | 13주차 9 | LLM 전송 PII 2인 교차 확인 | 4 | ☐ 4-i C절 서명 |
-| 부록 B 10 | 리포트 원문 재배포와 개인 정보 | 4 | ✖ 4-c (금지 열 거부는 ☑, `test_rp03_forbidden_columns`) |
+| 부록 B 10 | 리포트 원문 재배포와 개인 정보 | 4 | ☑ 4-c (금지 열 거부는 ☑, `test_rp03_forbidden_columns`) |
 | 부록 B 11 | 사람이나 AI가 숫자를 잘못 옮김 | 보안 밖 | 이 문서에서 제외 (정확성 항목) |
 | 부록 B 12 | 링크로 들어오는 위험 (javascript: 등) | 5 | ☑ http, https만 허용 |
 | 이다현 13 | .env.example 기본값이 과금 쪽 | 3 | 3-c 팀 결정 |
@@ -227,7 +227,7 @@
 | 이다현 15 | 겹친 구분자 탈출 | 6 | ✖ 6-a |
 | 이다현 16 | 브리프 마크다운 링크, 이미지 / 업로드 오류 상자 마크다운 | 6, 7 | ✖ 6-b, 7-b |
 | 이다현 17 | git 이력의 실명 / 확인자 ID 형식 | 4 | ☐ 4-d, 선택 4-h |
-| 이다현 18 | PII 테스트가 PR에서 돌지 않음 | 4 | ✖ 4-g |
+| 이다현 18 | PII 테스트가 PR에서 돌지 않음 | 4 | ☑ 4-g |
 | 이다현 19 | 컨콜 파일 길이 상한 | 5 | F절 한계 |
 | 이다현 20 | 커밋 작성자 이메일 공개 | 4 | ☐ 4-e |
 | 신규 N1 | 공개 URL의 LLM 호출 비용 | 8 | ☐ |
@@ -307,7 +307,7 @@
 | 4 | `test_sec4_repo_data_has_no_contact_patterns` | `data/`, `samples/`, `prompts/`에 연락처 형식 0건 | |
 | 4 | `test_sec4_data_scan_still_catches_contacts_in_csv_cells` | 금액 칸을 빼도 검사기가 칸 속 연락처를 잡는지 (검사기 자체 점검) | |
 | 4 | `test_sec4_person_columns_hold_ids_not_names` (2개) | 기록자, 확인자 열은 ID만 | |
-| 4 | `test_sec4_report_pdfs_are_ignored` | `alt/reports_pdf/`의 파일이 무시됨 | xfail 4-c |
+| 4 | `test_sec4_report_pdfs_are_ignored` | `alt/reports_pdf/`의 파일이 무시됨 | 4-c (2026-12-17 조치, xfail 삭제) |
 | 5 | `test_sec5_wrong_content_with_csv_name_is_rejected` (3개) | 그림, 엑셀, 이진 파일을 `.csv`로 올리면 원인이 적힌 ValueError | |
 | 5 | `test_sec5_app_has_no_free_text_input` | 글자 입력 위젯 없음 | |
 | 5 | `test_sec5_streamlit_upload_limit_matches_backend` | 신규. 루트 `.streamlit/config.toml`이 있고 `server.maxUploadSize`가 `MAX_UPLOAD_BYTES`(5MB) 이하 | xfail N2 |
@@ -396,7 +396,7 @@ git log --all -p --no-textconv | grep -nE "serviceKey=[A-Za-z0-9%+/=]{20,}|ecos\
 # (4) 추적 상태
 git check-ignore -v alt/.env alt/.streamlit/secrets.toml
 git ls-files | grep -E "(^|/)\.env|secrets\.toml"
-git check-ignore -v alt/reports_pdf/x.pdf       # 4-c: 지금은 출력 없음 (미충족)
+git check-ignore -v alt/reports_pdf/x.pdf       # 4-c: .gitignore:61:**/reports_pdf/ 가 나오면 충족
 
 # (5) 이력 속 개인 정보 (이메일은 종류만 집계, 주소를 화면에 그대로 띄우지 않는다)
 git log --all --format='%ae' | sort -u | sed -E 's/^[^@]+@/***@/' | sort | uniq -c
