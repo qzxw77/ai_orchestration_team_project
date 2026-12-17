@@ -778,9 +778,6 @@ def test_sec7_csv_parser_error_hides_library_message():
 INTERNAL_SETTING_NAMES = (".env", "ANTHROPIC_API_KEY", "LLM_MODEL", "USE_MOCK")
 
 
-@pytest.mark.xfail(strict=True, reason="미충족(2026-12-17, N4): 키 없음, 인증 오류, 모델명 오류 안내가 '.env의 ANTHROPIC_API_KEY', "
-                                       "'.env의 LLM_MODEL'을 보여 준다. 화면 문구를 일반 안내로 바꾸고(개발자용 안내는 "
-                                       "logger.warning에 있음) 이 표시를 지운다")
 def test_sec7_llm_messages_hide_internal_setting_names():
     """LLM 실패 안내(화면 문구)에 .env 같은 내부 설정 이름이 없다. 어떤 설정을 볼지는 로그에만 남긴다."""
     assert llm_module.LLM_STATUS_MESSAGES, "안내 문구 목록이 비었다"

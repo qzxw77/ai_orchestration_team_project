@@ -98,6 +98,22 @@ def test_auth_error_is_not_retried(fake_api):
     assert fake_api["calls"] == 1
 
 
+@pytest.mark.parametrize(
+    "error_class, status, setting",
+    [(anthropic.AuthenticationError, "auth", "ANTHROPIC_API_KEY"), (anthropic.NotFoundError, "model_not_found", "LLM_MODEL")],
+)
+def test_setting_errors_show_generic_message_and_log_setting_name(fake_api, caplog, error_class, status, setting):
+    """보안 체크리스트 N4: 화면 안내에는 내부 설정 이름이 없고, 확인할 설정 이름은 로그에만 남는다 (키 값은 남지 않음)."""
+    caplog.set_level("WARNING", logger=llm_module.__name__)
+    fake_api["outcomes"] = [_error(error_class)]
+    detail = llm_module.generate_brief_detail(FORECAST, ANOMALY, CONSISTENCY)
+    assert detail["llm_status"] == status
+    assert "관리자에게 알려 주세요" in detail["llm_message"]
+    assert setting not in detail["llm_message"] and ".env" not in detail["llm_message"]
+    assert f"LLM 설정 확인 필요 ({status})" in caplog.text and setting in caplog.text
+    assert "dummy-key-for-test" not in caplog.text
+
+
 def test_connection_error_is_not_retried(fake_api):
     fake_api["outcomes"] = [_error(anthropic.APIConnectionError)]
     detail = llm_module.generate_brief_detail(FORECAST, ANOMALY, CONSISTENCY)

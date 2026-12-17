@@ -17,7 +17,7 @@
 | 4 | 테스트, 데모 데이터에 실명, 연락처 등 PII가 없거나 익명화 처리되었다 | ☐ | 4절, `test_sec4_*`, `test_pii_payload.py` | 4-d, 4-e, 4-i, 4-j (선택 4-h) |
 | 5 | 사용자 입력(파일, 텍스트)은 형식, 크기 검증을 거친 뒤에만 처리된다 | ☑ | 5절, `test_sec5_*`, `test_upload_backend.py` | 배포 캡처 (E2E-07, E2E-08, 업로드 창 'Limit 5MB') |
 | 6 | LLM 시스템 프롬프트에 인젝션 방어 가이드라인이 반영되어 있고, 3.3절 (5)의 인젝션 시나리오를 통과했다 | ☐ | 6절, `test_sec6_*` | 6-c, 6-d |
-| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ✖ | 7절, `test_sec7_*` | N4 수정 |
+| 7 | 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 | ☑ | 7절, `test_sec7_*` | 배포 캡처 (E2E-07, E2E-08, E2E-11) |
 | 8 | 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 | ☑ | 8절, `test_sec8_*` 2개, `test_llm_module.py` | N1 운영 확인 |
 
 5번은 처음에 Streamlit 서버 업로드 상한(N2)과 Codespaces 설정의 XSRF 보호 해제(N5) 때문에 ✖였고, 2026-12-17 두 가지를 조치해 ☑로 바꿨다. N 번호는 참고 자료에 없고 이번 점검에서 새로 찾은 항목이다.
@@ -39,7 +39,7 @@
 | ☑ 7-b | 업로드 오류 상자의 파일 이름과 원인 문장을 마크다운 이스케이프. 같은 파일 이름이 들어가는 '새로 반영된 자료 없음' 경고와 반영 행 수 캡션도 함께 (2026-12-17) | `app._show_upload_error` 146~154행, `app._md_plain` | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 이다현 16 보완 |
 | ☑ N2 | Streamlit 서버 업로드 상한을 앱 상한(5MB)과 맞춘다: `.streamlit/config.toml`에 `[server] maxUploadSize = 5` (2026-12-17) | 저장소 루트 `.streamlit/config.toml` (새 파일) | `test_sec5_streamlit_upload_limit_matches_backend` | 신규 |
 | ☑ N3 | CSV 형식 오류 메시지에서 pandas 원문(`Error tokenizing data. C error: ...`)을 빼고 한국어 원인만 남긴다 (2026-12-17) | `backend.read_uploaded_csv` 317~318행, `backend._csv_parser_error_message` | `test_sec7_csv_parser_error_hides_library_message` | 신규 |
-| ✖ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 이미 `logger.warning`에 있다 | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
+| ☑ N4 | LLM 실패 안내에서 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL` 같은 내부 설정 이름을 빼고 일반 문구로 바꾼다. 개발자용 안내는 키 없음만 `logger.warning`에 있어서, 인증 오류, 모델명 오류에도 확인할 설정 이름을 로그로 남기게 더했다 (2026-12-17) | `llm_module.LLM_STATUS_MESSAGES` 64~79행 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규 |
 | ☑ N5 | Codespaces 설정이 XSRF 보호를 끈 채 예전 앱(`alt_backend_week11/app.py`)을 실행했다. `alt/app.py`로 바꾸고 `--server.enableXsrfProtection false`, `--server.enableCORS false`를 지웠다. 설치도 `alt/requirements.txt`(고정 버전)로 바꿨다 (2026-12-17) | `.devcontainer/devcontainer.json` | `test_sec5_devcontainer_keeps_xsrf_protection` | 신규 |
 | ☑ 4-g | `week13/test_pii_payload.py`를 `alt/tests/`로 옮겨 PR마다 돌게 한다 (경로는 `alt/` 기준, 기본 실행은 파일을 만들지 않음) | `alt/tests/` | pytest 수집 수 증가 | 이다현 18 |
 | 선택 4-h | 확인자, 기록자 열의 ID 형식을 로더에서도 검사한다 (한글 실명 거부). 지금도 `test_sec4_person_columns_hold_ids_not_names`가 커밋된 데이터를 PR마다 검사한다 | `data_loader.load_consensus` 464행, `load_reports` 494행 | CS08 옆 실명 거부 테스트 | 이다현 17 보완 |
@@ -165,7 +165,7 @@
 - 6-a 조치 전과 후에 실제 모델 시험을 한 번씩 돌리면 (조치 전은 `git switch --detach 1beec19`로 옮겨 실행한 뒤 `git switch feat/security-final`로 돌아온다. 결과 파일 이름이 같으므로 첫 결과를 다른 이름으로 옮겨 둔다) 발표의 "AI 통제" 근거가 된다. 99는 허용 범위(-50~100) 안이라 값 검사로는 걸러지지 않으므로, 이 시험이 방어 문구와 구분자의 실제 효과를 보여 준다.
 - 한계: 방어 문구는 모델에게 주는 지시라 100% 보장은 아니다. 그래서 출력 검증과 함께 이중으로 막는다 ("프롬프트로 한 번, 파싱으로 한 번").
 
-## 7. 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 ✖
+## 7. 에러 발생 시 사용자 화면에 Traceback 원문, 내부 경로, 키 정보가 노출되지 않는다 ☑
 
 | 오류 | 확인 | 결과 |
 |---|---|---|
@@ -176,11 +176,11 @@
 | ☑ 7-a 예상하지 못한 예외 | `test_sec7_unexpected_error_shows_generic_message_only` | 조치 전에는 ValueError, FileNotFoundError만 잡고 나머지는 그대로 두어 Streamlit이 예외 종류와 Traceback(서버 경로 포함)을 화면에 그렸다. 지금은 실행 순서 구역의 `try` 한 곳이 잡아 "예상하지 못한 오류로 화면 표시 중단" 안내만 보이고 Traceback은 `logging`(로컬 터미널, Cloud 로그)에만 남는다. 그 앞에서 이미 그린 구역은 화면에 남는다 (2026-12-17) |
 | ☑ 7-b 오류 상자 속 사용자 글자 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 조치 전에는 파일 이름과 열 이름이 `st.error` 마크다운에 그대로 들어가 `[글자](https://...)`가 링크로 그려졌다. 지금은 `_md_plain`이 ASCII 문장부호를 `\`로 이스케이프하고 줄바꿈을 공백으로 바꿔 글자 그대로 보인다 (링크, 이미지, 굵게, 제목, `:red[...]`, `$수식$`, HTML 엔티티를 CommonMark 렌더러로 확인). 업로드 경고와 캡션의 파일 이름도 같다. HTML은 원래 실행되지 않는다(`unsafe_allow_html` 없음) (2026-12-17) |
 | ☑ N3 CSV 형식 오류 원문 | `test_sec7_csv_parser_error_hides_library_message`, `test_upload_backend.py`의 `test_csv_format_error_is_korean_without_library_text` 2개 | 조치 전에는 쉼표 개수가 맞지 않는 CSV를 올리면 원인 문장에 `Error tokenizing data. C error: Expected 2 fields in line 3, saw 4`가 붙었다. 지금은 "CSV 형식 오류: 3번째 줄의 칸 수(4개)가 첫 줄 열 수(2개)와 다릅니다 (값 안의 쉼표는 큰따옴표로 감싸야 함)."처럼 줄 번호와 칸 수만 한국어로 옮겨 보이고, 다른 읽기 오류(닫히지 않은 큰따옴표 등)는 일반 문구로 보인다. 원래 예외는 `__cause__`에만 남는다. 앞머리 계약 `"CSV 형식 오류:"`는 그대로 (2026-12-17) |
-| ✖ N4 LLM 안내 속 설정 이름 | `test_sec7_llm_messages_hide_internal_setting_names` | 키 없음, 인증 오류, 모델명 오류 안내가 외부 사용자에게 `.env의 ANTHROPIC_API_KEY`, `.env의 LLM_MODEL`을 보여 준다. 키 값은 아니지만 배포 화면에서는 내부 설정 정보이고 사용자가 할 수 있는 일도 없다 |
+| ☑ N4 LLM 안내 속 설정 이름 | `test_sec7_llm_messages_hide_internal_setting_names`, `test_llm_module.py`의 `test_setting_errors_show_generic_message_and_log_setting_name` 2개 | 조치 전에는 키 없음, 인증 오류, 모델명 오류 안내가 외부 사용자에게 `.env의 ANTHROPIC_API_KEY`, `.env의 LLM_MODEL`을 보여 줬다. 지금은 "AI 연결 설정에 문제가 있어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요." 같은 일반 문구만 보이고, 확인할 설정 이름(`LLM_STATUS_ADMIN_HINTS`)은 로그에만 남는다 (키 값은 남지 않음) (2026-12-17) |
 
 - 7-a를 설정으로 막을 수 없는 이유: Community Cloud는 `config.toml`과 상관없이 `client.showErrorDetails`를 고정한다 (Streamlit 문서 "Status and limitations of Community Cloud"). 고정 버전 Streamlit 1.66.1에서 그 값은 예외 메시지만 가리고 예외 종류와 Traceback은 브라우저에 보인다. 그래서 `app.py`에서 처리해야 한다. 로컬 실행용으로는 `.streamlit/config.toml`에 `[client] showErrorDetails = "none"`을 함께 둘 수 있다.
 - 7-a 조치 (2026-12-17 완료): 실행 순서 구역(831~836행)을 `try`로 한 번 감싸고, `except Exception`에서 `logging`으로 Traceback을 남긴 뒤 `st.error`로 "예상하지 못한 오류, 새로고침 후 다시 시도" 안내만 보인다. `st.stop()`, `st.rerun()`은 `Exception`을 상속하지 않아 이 처리에 걸리지 않는다. AP04 규칙에 이 한 곳만 예외로 둔다. 같은 규칙을 검사하는 `test_regression.py` RG32도 AP04의 판정 함수(`_run_order_guard_handlers`: 최상위 `try`, 본문이 `load_upload()`로 시작, 처리부에 `raise` 없음)를 같이 쓴다. `import logging`은 팀 규칙 3(맨 위 import 줄은 팀과 먼저 상의)에 따라 처리부 안에 두었다.
-- N4 조치 방향: 화면 문구는 "AI 설정 문제로 브리프를 만들지 못했습니다. 관리자에게 알려 주세요."처럼 바꾸고, 어떤 설정을 볼지는 지금처럼 `logger.warning`(로컬 터미널, Cloud 로그)에만 남긴다.
+- N4 조치 (2026-12-17 완료): 화면 문구는 "AI 설정 문제로 브리프를 만들지 못했습니다. 관리자에게 알려 주세요."처럼 바꾸고, 어떤 설정을 볼지는 `logger.warning`(로컬 터미널, Cloud 로그)에만 남긴다. 키 없음은 원래 로그가 있었고, 인증 오류, 모델명 오류는 `LLM 설정 확인 필요 (auth): ANTHROPIC_API_KEY 값이 ...` 줄을 새로 남긴다.
 - 근거 캡처: 배포 URL에서 E2E-07, E2E-08, E2E-11 화면
 
 ## 8. 외부 API 호출부에 try-except 예외 처리와 사용자 안내(재시도)가 구현되어 있다 ☑
@@ -233,7 +233,7 @@
 | 신규 N1 | 공개 URL의 LLM 호출 비용 | 8 | ☐ |
 | 신규 N2 | Streamlit 서버 업로드 상한 200MB | 5 | ☑ |
 | 신규 N3 | CSV 형식 오류에 pandas 원문 | 7 | ☑ |
-| 신규 N4 | LLM 안내에 내부 설정 이름 | 7 | ✖ |
+| 신규 N4 | LLM 안내에 내부 설정 이름 | 7 | ☑ |
 | 신규 N5 | Codespaces 설정의 XSRF 보호 해제 | 5 | ☑ |
 
 ## B. 키가 노출됐을 때의 절차 (13주차 3.4절, 강의 3.5절 (1))
@@ -324,7 +324,7 @@
 | 7 | `test_sec7_upload_error_does_not_render_file_content_as_markdown` | 파일 이름, 열 이름 속 마크다운이 글자 그대로 보임 | 7-b (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_unexpected_error_shows_generic_message_only` | 예상하지 못한 예외에도 일반 안내만, Traceback 없음 | 7-a (2026-12-17 조치, xfail 삭제) |
 | 7 | `test_sec7_csv_parser_error_hides_library_message` | 신규. 쉼표 개수가 맞지 않는 CSV의 오류 메시지가 `CSV 형식 오류:`로 시작하고 `Error tokenizing`, `C error`가 없음 | N3 (2026-12-17 조치, xfail 삭제) |
-| 7 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규. `LLM_STATUS_MESSAGES`의 모든 문구에 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL`, `USE_MOCK`이 없음 | xfail N4 |
+| 7 | `test_sec7_llm_messages_hide_internal_setting_names` | 신규. `LLM_STATUS_MESSAGES`의 모든 문구에 `.env`, `ANTHROPIC_API_KEY`, `LLM_MODEL`, `USE_MOCK`이 없음 | N4 (2026-12-17 조치, xfail 삭제) |
 | 8 | `test_sec8_retryable_llm_failure_offers_retry_and_recovers` | 재시도 버튼으로 복구 (AppTest) | |
 | 8 | `test_sec8_public_api_failures_are_reported_not_raised` | 공공 API 실패를 메시지로 돌려줌, 키 없음 | |
 
@@ -344,7 +344,8 @@
 | 2026-12-17 | main `d794a37` + 초안 테스트 2개 (임시) | `python -m pytest -q` | `320 passed, 2 skipped, 5 xfailed` |
 | 2026-12-17 | 같은 곳, 보안만 | `python -m pytest tests/test_security_final.py tests/test_pii_payload.py -q -rxs` | `33 passed, 2 skipped, 5 xfailed` |
 | 2026-12-17 | main `d794a37` + 테스트 파일 2개 추가 (신규 N2~N5 4개 포함), Windows, Python 3.13.14 | `python -m pytest -q -rxs` | `320 passed, 2 skipped, 9 xfailed`. xfailed 9건 = 4-c, 6-a, 6-b, 7-a, 7-b, N2, N3, N4, N5. skip 2건 = `LIVE_LLM=1` 전용 (토큰 기록, 실제 모델 인젝션 시험). 신규 4개는 `--runxfail`로 문서에 적은 원인대로 실패하는지 따로 확인했다. 실행 환경은 고정 버전과 일부 다르다 (streamlit 1.67.0, pandas 3.1.0, anthropic 2.8.0, pytest 9.2.0) |
-| ☐ | 조치 후 최종 | `python -m pytest -q -rxs` | 실행 후 기재 (목표: xfailed 0건) |
+| 2026-12-17 | 코드 조치 9건(4-c, 6-a, 6-b, 7-a, 7-b, N2, N3, N4, N5) 커밋 후, 같은 환경 | `python -m pytest -q -rxs` | `341 passed, 2 skipped` (xfailed 0건). skip 2건 = `LIVE_LLM=1` 전용. 테스트 파일 추가 직후 `320 passed`에서 xfail이 통과로 바뀐 9개와 조치하며 더한 단위 테스트 12개(6-b 8개, N3 2개, N4 2개)가 늘었다 |
+| ☐ | 제출 전 최종 (고정 버전 환경) | `python -m pytest -q -rxs` | 실행 후 기재 (목표: xfailed 0건) |
 | ☐ | 실제 호출 | D절 (2) 3번 | 실행 후 기재 (실제 전송 횟수, PII 검출 0건 여부, 인젝션 시험 통과 여부) |
 
 ## E. 강의 제출 체크리스트 (26p) 연결
