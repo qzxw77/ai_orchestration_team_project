@@ -244,7 +244,19 @@ def test_x04_reports_vs_consensus_as_of(ok_path, tmp_path):
     assert timeline["date"].is_monotonic_increasing
 
 
-def test_repo_reports_file_is_valid():
+def test_x05_export_conversion_rejects_zero_quarter_exports():
+    result = backend.export_conversion(_forecast_result(export_usd=0))
+
+    assert result == {
+        "available": False,
+        "alt_quarter_export_usd": None,
+        "krw_per_export_usd": None,
+        "months_available": 0,
+        "mean_export_usd": None,
+    }
+
+
+def test_rp24_repo_reports_file_is_valid():
     """저장소 data/reports.csv가 계약을 지키는지 (원문 PDF 기준 행만, 원문 대조는 팀 확인)."""
     table = data_loader.load_reports(str(ALT_DIR / "data" / "reports.csv"))
     assert len(table) >= 1
@@ -407,3 +419,10 @@ def test_rp23_prompt_matches_csv_contract():
     assert f"{data_loader.KEY_POINT_MAX_LEN}자 이내" in prompt and data_loader.CHECK_PENDING in prompt
     repo_header = (ALT_DIR / "data" / "reports.csv").read_text(encoding="utf-8-sig").splitlines()[0]
     assert repo_header == header
+
+
+def test_rp25_reports_highlights_is_empty_when_no_reports(multi_dir):
+    view = backend.run_reports("2027Q1", "2026-12-06", multi_dir)
+
+    assert view["summary"]["status"] == "no_reports"
+    assert backend.reports_highlights(view, None, None) == []

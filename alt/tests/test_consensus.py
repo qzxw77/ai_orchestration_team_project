@@ -692,3 +692,33 @@ def test_cw09_as_of_before_previous_announcement(sample_result):
     window = backend.consensus_window(early, result)
     assert window["start"] > window["end"] and any("아직 FQ1이 아님" in note for note in window["notes"])
     assert len(backend.consensus_timeline_table(early, None, result)) == 0
+
+
+def test_cf08_convert_rejects_empty_conversion_result(tmp_path):
+    import convert_fnguide
+    from datetime import datetime
+
+    excel = _write_fnguide_excel(tmp_path / "empty.xlsx", [(datetime(2025, 12, 1), None, None, None, None)])
+    actuals = tmp_path / "actuals.csv"
+    ACTUALS.to_csv(actuals, index=False)
+    output = tmp_path / "converted.csv"
+
+    with pytest.raises(ValueError, match="변환 결과가 0행입니다"):
+        convert_fnguide.convert(excel, output, actuals, None, None)
+
+    assert not output.exists()
+
+
+def test_cs41_quarter_track_handles_missing_forecast_and_consensus(sample_result, tmp_path):
+    result, _ = sample_result
+    assert backend.quarter_track_table(None, tmp_path).empty
+
+    track = backend.quarter_track_table(result, tmp_path)
+
+    assert len(track) == 8
+    assert track["consensus_trillion"].isna().all()
+
+
+def test_cs42_t3_date_rejects_invalid_quarter():
+    with pytest.raises(ValueError, match="분기 형식 오류"):
+        backend.t3_date("2026Q5")

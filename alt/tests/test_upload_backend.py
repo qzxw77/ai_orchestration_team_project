@@ -168,3 +168,25 @@ def test_exports_chart_long_returns_recent_month_region_values():
     assert chart["ym"].tolist() == ["2026-09", "2026-09"]
     assert chart["region"].tolist() == ["이천시", "청주시"]
     assert chart["export_100m_usd"].tolist() == [1.23456789, 2.0]
+
+
+def test_u14_invalid_month_does_not_save_exports(tmp_path):
+    raw = pd.DataFrame(
+        [{"priodTitle": "지난달", "sggNm": "경기도 이천시", "expUsdAmt": "100"}]
+    )
+
+    with pytest.raises(ValueError, match=r"^월 형식 오류:"):
+        backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
+
+    assert not (tmp_path / "exports.csv").exists()
+
+
+def test_u15_invalid_region_does_not_save_exports(tmp_path):
+    raw = pd.DataFrame(
+        [{"priodTitle": "2026.10", "sggNm": "수원시", "expUsdAmt": "100"}]
+    )
+
+    with pytest.raises(ValueError, match=r"^지역 형식 오류:"):
+        backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
+
+    assert not (tmp_path / "exports.csv").exists()
