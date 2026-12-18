@@ -153,7 +153,7 @@
 | 8 | 수출이나 환율 자료가 없음 (예: 10월 자료가 없는 파일로 2026Q4 선택) | estimate_revenue: no_data | st.warning 안내 문장과 fx.csv 확인 캡션. LLM 0회, 이력 저장 안 함 |
 | 9 | 기준 분기가 4개보다 적음 | estimate_revenue: insufficient_history | st.warning 안내 문장. LLM 1회(가이던스 추출만), 이력 저장 |
 | **LLM 호출 (그림 4-2): 10~17번은 모두 가이던스 비교를 '판단불가'로, 브리프를 문장 틀로 바꾸고 매출 숫자는 그대로 둔다** |  |  |  |
-| 10 | API 키가 없음 | _call_real: no_key (요청을 보내지 않음) | st.warning 키 확인 안내만 (다시 받기 버튼 없음) |
+| 10 | API 키가 없음 | _call_real: no_key (요청을 보내지 않음) | st.warning '관리자에게 알림' 안내만 (설정 이름은 로그에만, 다시 받기 버튼 없음) |
 | 11 | 요청이 몰림 (429, 레이트 리밋) | RateLimit → 1초, 2초 기다리며 최대 3번 시도 (retry-after는 0 이상 유한 숫자만 최대 10초, 음수·NaN은 지수 백오프로 대체) → rate_limit | st.warning 안내와 'AI 브리프 다시 받기' 버튼 |
 | 12 | 응답이 늦음 (요청당 20초 초과, 타임아웃) | Timeout → 최대 3번 시도 → timeout | 11번과 같음 |
 | 13 | 서버 오류 (5xx) | 5xx → 최대 3번 시도 → server_error | 11번과 같음 |

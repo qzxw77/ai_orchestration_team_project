@@ -121,12 +121,12 @@ def load_upload() -> dict:
             else "- 저장된 수출 자료도 없음 → 아래 지표와 차트가 비어 있을 수 있음"
         )
         st.warning(
-            f"**{uploaded.name}: 새로 반영된 자료 없음**\n\n"
+            f"**{_md_plain(uploaded.name)}: 새로 반영된 자료 없음**\n\n"
             "- 원인: 이천시, 청주시 메모리 반도체(HS 854232) 행 없음\n" + stored_note
         )
     else:
         st.caption(
-            f"{uploaded.name} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
+            f"{_md_plain(uploaded.name)} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
         )
     return upload
 
@@ -143,14 +143,30 @@ _UPLOAD_ERROR_HINTS = {
 }
 
 
+# 사용자 파일에서 온 글자(파일 이름, 열 이름)를 마크다운 문법이 아닌 글자 그대로 보이게 할 문자 (보안 체크리스트 7-b).
+# CommonMark는 모든 ASCII 문장부호의 \ 이스케이프를 허용하므로 보이는 글자는 같다.
+# Streamlit 전용 문법(:red[...], :material/...:, $수식$)과 HTML 엔티티(&lt;)도 함께 막는다
+_MD_PLAIN_TABLE = str.maketrans(
+    {char: "\\" + char for char in "\\`*_{}[]()#+-.!|<>~$:=&"} | {"\n": " ", "\r": " "}
+)
+
+
+def _md_plain(text: object) -> str:
+    """사용자 파일에서 온 글자를 마크다운에 넣을 때 링크, 서식이 되지 않게 이스케이프한다. 줄바꿈은 공백으로 바꾼다."""
+    return str(text).translate(_MD_PLAIN_TABLE)
+
+
 def _show_upload_error(file_name: str, exc: ValueError) -> None:
-    """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다)."""
+    """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다).
+
+    파일 이름과 원인 문장(사용자 파일의 열 이름이 들어 있음)은 _md_plain으로 이스케이프해 글자 그대로 보인다.
+    """
     message = str(exc)
     hint = next(
         (text for prefix, text in _UPLOAD_ERROR_HINTS.items() if message.startswith(prefix)),
         "파일 내용과 형식 확인",
     )
-    st.error(f"**{file_name} 처리 실패**\n\n- 원인: {message}", icon="🚫")
+    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {_md_plain(message)}", icon="🚫")
     st.markdown(f"- 고치는 방법: {hint}\n- 이 파일 내용은 저장하지 않음 → 고친 파일을 다시 업로드")
 
 
@@ -258,8 +274,8 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
         st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
-    else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이라 그대로 보여 준다
-        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: {exc}", icon="🚫")
+    else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이다. 파일 값이 섞일 수 있어 서식 없이 보여 준다
+        st.error(f"**{quarter} 매출 예측 실패**\n\n- 원인: {_md_plain(exc)}", icon="🚫")
         st.markdown("- 확인할 곳: `data/actuals.csv` 형식, `data/transcripts/` 컨콜 파일 인코딩")
     st.markdown("- 파일 수정 후 사이드바 '최신 자료로 다시 예측' 클릭")
 
@@ -359,7 +375,7 @@ def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
         return None
     except ValueError as exc:
         if show_errors:
-            st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/consensus.csv", icon="🚫")
+            st.error(f"**컨센서스 파일 읽기 실패**\n\n- 원인: {_md_plain(exc)}\n- 확인할 곳: data/consensus.csv", icon="🚫")
         return None
 
 
@@ -599,7 +615,7 @@ def _load_reports_view(result: dict, show_errors: bool) -> dict | None:
     except ValueError as exc:
         if show_errors:
             st.error(
-                f"**리포트 파일 읽기 실패**\n\n- 원인: {exc}\n- 확인할 곳: data/reports.csv "
+                f"**리포트 파일 읽기 실패**\n\n- 원인: {_md_plain(exc)}\n- 확인할 곳: data/reports.csv "
                 "(`python backend.py --check-reports`로 같은 검사를 커밋 전에 돌릴 수 있음)",
                 icon="🚫",
             )
@@ -826,11 +842,26 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 
 
 # =============================================================================
-# 실행 순서 (담당: 강민규). 기능 담당은 자기 구역 호출 한 줄만 더한다 (A → B → E → F → C → D)
+# 실행 순서 (담당: 강민규). 기능 담당은 자기 구역 호출 한 줄만 try 안에 더한다 (A → B → E → F → C → D)
+# 예상하지 못한 예외(코드 실수)는 여기 한 곳에서만 잡는다 (보안 체크리스트 7-a). 화면에는 일반 안내만 보이고
+# Traceback은 로그(로컬 터미널, Cloud 로그)에만 남긴다. Community Cloud는 showErrorDetails를 고정해 설정으로는 숨길 수 없다.
+# st.stop(), st.rerun()은 Exception이 아닌 BaseException을 상속하므로 이 처리에 걸리지 않는다.
+# 각 구역의 예상한 오류(ValueError, FileNotFoundError)는 지금처럼 구역 안에서 원인과 고치는 방법을 보여 준다.
 # =============================================================================
-upload = load_upload()
-result = render_forecast(upload)
-render_consensus(result)
-render_reports(result)
-render_exports(upload)
-render_details(upload, result)
+try:
+    upload = load_upload()
+    result = render_forecast(upload)
+    render_consensus(result)
+    render_reports(result)
+    render_exports(upload)
+    render_details(upload, result)
+except Exception:  # 이 한 곳만 허용 (test_app_screens.py AP04)
+    import logging  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
+
+    logging.getLogger("alt.app").exception("화면을 그리는 중 예상하지 못한 오류")
+    st.error(
+        "**예상하지 못한 오류로 화면 표시 중단**\n\n"
+        "- 페이지 새로고침 후 다시 시도 필요\n"
+        "- 계속되면 관리자에게 알림 (자세한 원인은 서버 로그에만 기록)",
+        icon="🚫",
+    )

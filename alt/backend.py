@@ -26,6 +26,7 @@ import logging
 import math
 import numbers
 import os
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -315,10 +316,33 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
     except UnicodeDecodeError as exc:
         raise ValueError("인코딩 오류: UTF-8과 cp949(엑셀 기본 CSV)로 모두 읽을 수 없습니다 (UTF-16 등).") from exc
     except pd.errors.ParserError as exc:
-        raise ValueError(f"CSV 형식 오류: 쉼표로 구분된 표로 읽을 수 없습니다 ({exc})") from exc
+        raise ValueError(_csv_parser_error_message(exc)) from exc
     if len(table) > MAX_UPLOAD_ROWS:
         raise ValueError(f"용량 초과: 데이터 행이 상한 {MAX_UPLOAD_ROWS:,}행을 넘습니다.")
     return table
+
+
+# pandas 읽기 오류 원문 예: "Error tokenizing data. C error: Expected 2 fields in line 3, saw 4"
+_PARSER_FIELD_COUNT = re.compile(r"Expected (\d+) fields in line (\d+), saw (\d+)")
+
+
+def _csv_parser_error_message(exc: Exception) -> str:
+    """pandas 읽기 오류를 화면에 보일 한국어 원인 한 줄로 바꾼다 (보안 체크리스트 N3).
+
+    라이브러리 원문(영어, 내부 파서 이름)은 화면에 보이지 않는다. 원래 예외는 호출부가 __cause__로 남긴다.
+    칸 수가 맞지 않는 오류면 고칠 곳을 찾을 수 있게 줄 번호와 칸 수만 옮겨 적는다.
+
+    Returns:
+        "CSV 형식 오류: ..."로 시작하는 문장.
+    """
+    match = _PARSER_FIELD_COUNT.search(str(exc))
+    if match:
+        expected, line, seen = match.groups()
+        return (
+            f"CSV 형식 오류: {line}번째 줄의 칸 수({seen}개)가 첫 줄 열 수({expected}개)와 다릅니다 "
+            "(값 안의 쉼표는 큰따옴표로 감싸야 함)."
+        )
+    return "CSV 형식 오류: 쉼표로 구분된 표로 읽을 수 없습니다 (닫히지 않은 큰따옴표 등)."
 
 
 def _upload_size_bytes(source: object) -> int | None:

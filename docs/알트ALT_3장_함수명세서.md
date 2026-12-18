@@ -349,13 +349,13 @@ generate_brief(forecast: dict, anomaly: dict, consistency: dict) -> str는 gener
 | llm_status (언제) | 화면 안내 (llm_message) | 다시 받기 |
 | --- | --- | --- |
 | ok, mock, skipped (성공, mock, 호출 안 함) | 없음 (실제 호출 성공이면 모델과 토큰 수 캡션) | - |
-| no_key (USE_MOCK=false인데 키 없음) | API 키가 없어 AI 브리프를 만들지 못했습니다. .env의 ANTHROPIC_API_KEY를 확인해 주세요. | 없음 |
+| no_key (USE_MOCK=false인데 키 없음) | AI 연결 설정이 없어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요. | 없음 |
 | rate_limit (요청 몰림 (3번 시도 뒤)) | 요청이 몰려 AI 응답을 받지 못했습니다. 30초 뒤 다시 시도해 주세요. | 있음 |
 | timeout (20초 초과 (3번 시도 뒤)) | AI 응답이 늦어 시간이 초과됐습니다. 다시 시도해 주세요. | 있음 |
 | server_error (5xx (3번 시도 뒤)) | AI 서버가 일시적으로 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요. | 있음 |
 | connection (네트워크 끊김) | 인터넷 연결을 확인한 뒤 다시 시도해 주세요. | 있음 |
-| auth (키 오류, 권한 없음) | API 키가 올바르지 않거나 권한이 없습니다. .env의 ANTHROPIC_API_KEY를 확인해 주세요. | 없음 |
-| model_not_found (모델 이름 오류) | 모델 이름을 찾을 수 없습니다. .env의 LLM_MODEL을 확인해 주세요. | 없음 |
+| auth (키 오류, 권한 없음) | AI 연결 설정에 문제가 있어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요. | 없음 |
+| model_not_found (모델 이름 오류) | AI 모델 설정에 문제가 있어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요. | 없음 |
 | bad_request (요청 형식 문제) | AI 요청 형식에 문제가 있어 응답을 받지 못했습니다. 담당자에게 알려 주세요. | 없음 |
 | parse_error (형식 재요청 뒤에도 실패) | AI 응답 형식이 올바르지 않아 기본 문장으로 보여 줍니다. | 있음 |
 | validation_failed (facts 밖 숫자, 금지 표현) | AI 문장이 검증(숫자, 표현)을 통과하지 못해 기본 문장으로 보여 줍니다. | 있음 |

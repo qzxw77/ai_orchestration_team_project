@@ -117,6 +117,25 @@ def test_unreadable_errors_are_still_value_error_subclasses(sample_raw):
         with pytest.raises(ValueError):
             backend.read_uploaded_csv(io.BytesIO(payload))
 
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        ("priodTitle,sggNm\n2026.10,경기도 이천시\n2026.11,충청북도 청주시,100,200\n",
+         "CSV 형식 오류: 3번째 줄의 칸 수(4개)가 첫 줄 열 수(2개)와 다릅니다"),
+        ('priodTitle,sggNm\n"2026.10,경기도 이천시\n', "CSV 형식 오류: 쉼표로 구분된 표로 읽을 수 없습니다"),
+    ],
+    ids=["field_count", "unclosed_quote"],
+)
+def test_csv_format_error_is_korean_without_library_text(payload, expected):
+    """보안 체크리스트 N3: pandas 원문 대신 한국어 원인(칸 수 오류면 줄 번호와 칸 수)만 보이고, 원래 예외는 __cause__에 남는다."""
+    with pytest.raises(ValueError) as info:
+        backend.read_uploaded_csv(io.BytesIO(payload.encode("utf-8")))
+    message = str(info.value)
+    assert message.startswith(expected), message
+    assert "Error tokenizing" not in message and "C error" not in message and "EOF" not in message
+    assert isinstance(info.value.__cause__, pd.errors.ParserError)
+
+
 def test_too_many_rows_raises_capacity_error(sample_raw, monkeypatch):
     """13주차 보안 감사 5번: 행 수 상한을 넘는 파일은 저장 전에 거절한다."""
     monkeypatch.setattr(backend, "MAX_UPLOAD_ROWS", 3)

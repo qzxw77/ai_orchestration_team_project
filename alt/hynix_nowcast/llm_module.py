@@ -61,21 +61,28 @@ LLM_STATUS_PARSE_ERROR = "parse_error"
 LLM_STATUS_VALIDATION_FAILED = "validation_failed"
 LLM_STATUS_UNKNOWN = "unknown"
 LLM_SUCCESS_STATUSES = (LLM_STATUS_OK, LLM_STATUS_MOCK, LLM_STATUS_SKIPPED)
+# 화면 안내 문구 (외부 사용자가 보므로 .env, 환경 변수 이름 같은 내부 설정 이름은 쓰지 않는다. 보안 체크리스트 N4)
+# 어떤 설정을 볼지는 LLM_STATUS_ADMIN_HINTS로 로그(로컬 터미널, Cloud 로그)에만 남긴다
 LLM_STATUS_MESSAGES: dict[str, tuple[str, bool]] = {
     LLM_STATUS_OK: ("", False),
     LLM_STATUS_MOCK: ("", False),
     LLM_STATUS_SKIPPED: ("", False),
-    LLM_STATUS_NO_KEY: ("API 키가 없어 AI 브리프를 만들지 못했습니다. .env의 ANTHROPIC_API_KEY를 확인해 주세요.", False),
+    LLM_STATUS_NO_KEY: ("AI 연결 설정이 없어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요.", False),
     LLM_STATUS_RATE_LIMIT: ("요청이 몰려 AI 응답을 받지 못했습니다. 30초 뒤 다시 시도해 주세요.", True),
     LLM_STATUS_TIMEOUT: ("AI 응답이 늦어 시간이 초과됐습니다. 다시 시도해 주세요.", True),
     LLM_STATUS_SERVER_ERROR: ("AI 서버가 일시적으로 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요.", True),
     LLM_STATUS_CONNECTION: ("인터넷 연결을 확인한 뒤 다시 시도해 주세요.", True),
-    LLM_STATUS_AUTH: ("API 키가 올바르지 않거나 권한이 없습니다. .env의 ANTHROPIC_API_KEY를 확인해 주세요.", False),
-    LLM_STATUS_MODEL_NOT_FOUND: ("모델 이름을 찾을 수 없습니다. .env의 LLM_MODEL을 확인해 주세요.", False),
+    LLM_STATUS_AUTH: ("AI 연결 설정에 문제가 있어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요.", False),
+    LLM_STATUS_MODEL_NOT_FOUND: ("AI 모델 설정에 문제가 있어 AI 브리프를 만들지 못했습니다. 관리자에게 알려 주세요.", False),
     LLM_STATUS_BAD_REQUEST: ("AI 요청 형식에 문제가 있어 응답을 받지 못했습니다. 담당자에게 알려 주세요.", False),
     LLM_STATUS_PARSE_ERROR: ("AI 응답 형식이 올바르지 않아 기본 문장으로 보여 줍니다.", True),
     LLM_STATUS_VALIDATION_FAILED: ("AI 문장이 검증(숫자, 표현)을 통과하지 못해 기본 문장으로 보여 줍니다.", True),
     LLM_STATUS_UNKNOWN: ("예상하지 못한 오류로 AI 브리프를 만들지 못했습니다. 다시 시도해 주세요.", True),
+}
+# 관리자용 확인 안내 (로그에만 남긴다. 키 값은 넣지 않는다)
+LLM_STATUS_ADMIN_HINTS: dict[str, str] = {
+    LLM_STATUS_AUTH: "ANTHROPIC_API_KEY 값이 올바른지, 권한이 있는지 확인 (로컬 .env, 배포 Settings > Secrets)",
+    LLM_STATUS_MODEL_NOT_FOUND: "LLM_MODEL 값이 사용할 수 있는 모델 이름인지 확인 (로컬 .env, 배포 Settings > Secrets)",
 }
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -118,6 +125,15 @@ BRIEF_MAX_SENTENCES = 5
 # 설명에 쓰는 고정 숫자: 3개월(분기 개월 수), 4개 분기(비율 기준 분기 수), 12개월(전년 동월 비교)
 ALLOWED_EXTRA_NUMBERS = ("3", "4", "12")
 BRIEF_BANNED_PHRASES = ("매수", "매도")
+# 브리프는 화면에서 st.markdown으로 그리므로, 링크나 이미지, 주소, HTML 태그가 든 문장은 쓰지 않는다 (보안 체크리스트 6-b).
+# "[요약] (2026Q4)"처럼 괄호 사이에 공백이 있으면 마크다운 링크가 되지 않으므로 붙어 있는 ]( ][ 만 잡는다
+BRIEF_MARKUP_PATTERN = re.compile(
+    r"\]\(|\]\["                     # 마크다운 링크, 이미지: [글자](주소), ![설명](주소), [글자][1]
+    r"|[A-Za-z][A-Za-z0-9+.-]*://"   # URL: https://, http://, ftp:// 등
+    r"|\bwww\."                      # 프로토콜 없이 쓴 주소
+    r"|<\s*/?\s*[A-Za-z][^>]*>",     # HTML 태그: <a href=...>, <img ...>, </b>
+    re.IGNORECASE,
+)
 # LLM 응답이 형식을 어기거나 facts에 없는 숫자를 쓰면 이 문장 틀로 대신한다 (mock도 같은 틀을 쓴다)
 # 개조식(명사형 종결) 항목 3개. 화면은 항목마다 한 줄씩 글머리표로 보여 준다
 BRIEF_TEMPLATES = (
@@ -170,10 +186,18 @@ def _build_system_prompt(instructions: str) -> str:
 def _build_user_message(marker: str, data: str) -> str:
     """표시 줄과 구분자로 사용자 데이터를 감싼다. 데이터 안의 구분자 문자열은 지워 구분자 탈출을 막는다.
 
+    한 번만 지우면 "</데</데이터>이터>"처럼 겹쳐 쓴 태그가 지운 뒤 진짜 구분자로 남으므로,
+    지워도 바뀌는 것이 없을 때까지 반복한다 (보안 체크리스트 6-a).
+
     Returns:
         "[표시]\\n<데이터>\\n...\\n</데이터>" 형식 문자열.
     """
-    safe_data = data.replace(DATA_OPEN_TAG, "").replace(DATA_CLOSE_TAG, "")
+    safe_data = data
+    while True:
+        cleaned = safe_data.replace(DATA_OPEN_TAG, "").replace(DATA_CLOSE_TAG, "")
+        if cleaned == safe_data:
+            break
+        safe_data = cleaned
     return f"{marker}\n{DATA_OPEN_TAG}\n{safe_data}\n{DATA_CLOSE_TAG}"
 
 
@@ -212,7 +236,10 @@ def _call_real(system_prompt: str, user_message: str) -> dict:
     """
     api_key = (os.getenv(ANTHROPIC_API_KEY_ENV) or "").strip()
     if not api_key:
-        logger.warning("USE_MOCK=false인데 %s가 비어 있어 LLM을 호출하지 못했습니다 (.env 확인)", ANTHROPIC_API_KEY_ENV)
+        logger.warning(
+            "USE_MOCK=false인데 %s가 비어 있어 LLM을 호출하지 못했습니다 (로컬 .env, 배포 Settings > Secrets 확인)",
+            ANTHROPIC_API_KEY_ENV,
+        )
         return _llm_result("", LLM_STATUS_NO_KEY)
     try:
         import anthropic
@@ -241,7 +268,10 @@ def _call_real(system_prompt: str, user_message: str) -> dict:
             continue
         except anthropic.AnthropicError as exc:  # 인증, 권한, 모델명, 요청 형식, 네트워크 끊김: 재시도하지 않는다
             _log_failure(exc, attempt)
-            return _llm_result("", _classify_error(exc))
+            status = _classify_error(exc)
+            if status in LLM_STATUS_ADMIN_HINTS:  # 화면에는 설정 이름을 보이지 않으므로 확인할 곳은 로그에 남긴다
+                logger.warning("LLM 설정 확인 필요 (%s): %s", status, LLM_STATUS_ADMIN_HINTS[status])
+            return _llm_result("", status)
         except (OSError, ValueError, TypeError) as exc:  # 마지막 안전망
             _log_failure(exc, attempt)
             return _llm_result("", LLM_STATUS_UNKNOWN)
@@ -553,7 +583,7 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
 
     forecast의 status가 "ok"가 아니면 LLM을 부르지 않고 안내 문장 하나를 돌려준다.
     응답이 문장 3~5개의 JSON이 아니면 1번 다시 요청하고, 그래도 아니거나 facts와 ALLOWED_EXTRA_NUMBERS에 없는 숫자가
-    있거나 투자 권유 표현이 있으면 BRIEF_TEMPLATES 문장으로 대신한다.
+    있거나 투자 권유 표현이 있거나 링크, 이미지, URL, HTML 태그가 있으면 BRIEF_TEMPLATES 문장으로 대신한다.
     "투자 권유 아님" 고지는 backend.py(터미널 출력)와 app.py(화면)가 붙인다.
 
     Args:
@@ -580,8 +610,10 @@ def generate_brief_detail(forecast: dict, anomaly: dict, consistency: dict) -> d
     sentences, llm_status, usage = _request_parsed(
         BRIEF_INSTRUCTIONS, BRIEF_MARKER, json.dumps(facts, ensure_ascii=False), _parse_brief_sentences
     )
-    if sentences is not None and (not _uses_only_fact_numbers(sentences, facts) or _has_banned_phrase(sentences)):
-        logger.warning("LLM 브리프가 facts 밖 숫자나 금지 표현 검사를 통과하지 못해 문장 틀로 대체합니다")
+    if sentences is not None and (
+        not _uses_only_fact_numbers(sentences, facts) or _has_banned_phrase(sentences) or _has_display_markup(sentences)
+    ):
+        logger.warning("LLM 브리프가 facts 밖 숫자, 금지 표현, 표시 형식(링크, 이미지, 주소, HTML) 검사를 통과하지 못해 문장 틀로 대체합니다")
         sentences, llm_status = None, LLM_STATUS_VALIDATION_FAILED
     if sentences is None:
         fallback = BRIEF_ITEM_SEPARATOR.join(template.format(**facts) for template in BRIEF_TEMPLATES)
@@ -733,3 +765,14 @@ def _has_banned_phrase(sentences: list[str]) -> bool:
         하나라도 있으면 True.
     """
     return any(phrase in sentence for sentence in sentences for phrase in BRIEF_BANNED_PHRASES)
+
+
+def _has_display_markup(sentences: list[str]) -> bool:
+    """문장에 마크다운 링크, 이미지, URL, HTML 태그(BRIEF_MARKUP_PATTERN)가 있는지 확인한다.
+
+    브리프는 st.markdown으로 그려지므로, 이런 글자가 있으면 사용자가 누를 수 있는 링크나 외부 이미지가 된다.
+
+    Returns:
+        하나라도 있으면 True.
+    """
+    return any(BRIEF_MARKUP_PATTERN.search(sentence) for sentence in sentences)
