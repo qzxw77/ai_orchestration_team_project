@@ -34,10 +34,9 @@ htmlcov/
 # --- 실행하면 생기는 파일 ---
 # 예측 이력은 실행할 때마다 한 줄씩 늘어나서, 여러 명이 올리면 PR끼리 충돌한다
 **/data/forecasts.csv
-# 수집 데이터: API로 다시 받을 수 있고 각자 PC에서 실행할 때마다 바뀌므로 올리지 않는다
-# 채점용으로 환율이 필요하면 제출 직전에 git add -f week11/data/fx.csv 로 이 파일만 올린다
+# 수출 수집 자료: 업로드와 API 수집으로 각자 PC에서 실행할 때마다 바뀌므로 올리지 않는다
+# (data/fx.csv는 예측에 쓰는 기준 자료라 커밋한다. 제외 규칙을 두지 않는다)
 **/data/exports.csv
-**/data/fx.csv
 **/data/raw_exports_last.csv
 *.log
 # 단, pytest 결과 로그를 제출물로 올린다면 위 *.log 대신 아래처럼 예외를 둔다
@@ -45,6 +44,7 @@ htmlcov/
 
 # 올리는 것이 기본인 파일 (무시하지 않음)
 # - data/actuals.csv, data/transcripts/ : 팀이 직접 만든 입력
+# - data/fx.csv, data/consensus.csv, data/reports.csv : 예측과 비교에 쓰는 기준 자료
 # - samples/ 의 테스트 CSV, ai_log/ 의 캡처 : 수동 검증 제출물
 # - .streamlit/config.toml : 팀 공유 테마
 
