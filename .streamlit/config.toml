@@ -1,4 +1,4 @@
-# Streamlit 서버 설정 (Community Cloud는 저장소 루트에서 앱을 실행하므로 이 파일을 읽는다)
+# Streamlit 서버 및 화면 설정 (Community Cloud는 저장소 루트에서 앱을 실행하므로 이 파일을 읽는다)
 # 키는 여기에 두지 않는다. 배포 키는 앱 Settings > Secrets, 로컬 키는 alt/.env
 
 [server]
@@ -6,3 +6,17 @@
 # 기본값 200MB이면 5MB 검사가 파일을 서버 메모리에 다 받은 뒤에야 돈다. 바꾸면 두 값을 함께 바꾼다
 # (test_sec5_streamlit_upload_limit_matches_backend가 이 값이 앱 상한 이하인지 확인한다)
 maxUploadSize = 5
+
+[theme]
+# 라이트 기반 저피로도 대시보드 색상 및 산세리프 폰트 적용
+base = "light"
+primaryColor = "#2563EB"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F6F8FA"
+textColor = "#1F2937"
+font = "sans serif"
+
+[client]
+# 상단 툴바 최소화 및 화면 오류 상세 정보 숨김
+toolbarMode = "minimal"
+showErrorDetails = "none"
