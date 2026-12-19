@@ -56,8 +56,64 @@ with st.sidebar:
 # =============================================================================
 # A. 업로드와 입력 방어 (담당: 조현모)
 # =============================================================================
+_SAMPLE_CSV_NAME = "exports_normal.csv"
+_SAMPLE_CSV_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "samples", _SAMPLE_CSV_NAME
+)
+_UPLOAD_FILE_HELP = (
+    "- 관세청 시군구별 품목별 수출입실적 원자료(priodTitle, sggNm, expUsdAmt)\n"
+    "- 또는 한글 열 이름(기간, 시군구, 수출금액) CSV\n"
+    "- 인코딩: UTF-8, cp949(엑셀 기본)"
+)
+
+
+def _request_sample_load() -> None:
+    """'예시 데이터로 바로 분석하기' 버튼 클릭 시 다음 실행 시작점에서 예시 CSV를 불러오도록 표시한다."""
+    st.session_state.upload_sample_requested = True
+
+
+def _import_source(source: object, upload_key: tuple[str, int], display_name: str, is_sample: bool) -> None:
+    """CSV 소스(업로드 파일 객체 또는 파일 경로)를 기존 backend 파이프라인으로 정제·저장하고 session_state에 보관한다."""
+    if st.session_state.upload_key != upload_key or st.session_state.upload_result is None:
+        raw = backend.read_uploaded_csv(source)  # UTF-8로 못 읽으면 seek(0) 후 cp949로 다시 읽는다
+        imported = backend.import_exports(raw)
+        st.session_state.upload_result = {"key": upload_key, "raw": raw, "imported": imported}
+        st.session_state.upload_key = upload_key
+    st.session_state.upload_display_name = display_name
+    st.session_state.upload_is_sample = is_sample
+
+
+def _load_sample_csv() -> tuple[str, ValueError] | None:
+    """저장소의 예시 CSV(samples/exports_normal.csv)를 기존 업로드 파이프라인으로 불러온다."""
+    sample_label = f"samples/{_SAMPLE_CSV_NAME}"
+    if not os.path.isfile(_SAMPLE_CSV_PATH):
+        return (sample_label, ValueError(f"예시 파일 없음: {sample_label} 경로 확인 필요"))
+    sample_key = (sample_label, os.path.getsize(_SAMPLE_CSV_PATH))
+    try:
+        _import_source(_SAMPLE_CSV_PATH, sample_key, sample_label, is_sample=True)
+    except ValueError as exc:
+        return (sample_label, exc)
+    return None
+
+
+def _render_upload_format_guide() -> None:
+    """업로드 전 필요한 CSV 열 형식 안내 표를 접이식(expander)으로 보여 준다."""
+    with st.expander("직접 준비한 CSV 파일 형식 보기"):
+        st.markdown(
+            "- 대상: 생산 거점(이천시, 청주시) 메모리 반도체(HS 854232) 월별 수출 CSV\n"
+            "- 예시 파일: `samples/exports_normal.csv`\n"
+            "- 원자료: 공공데이터포털 '관세청_시군구별 품목별 수출입실적'\n\n"
+            "| 필요한 열 | 관세청 원자료 이름 | 한글 이름 예 |\n"
+            "|---|---|---|\n"
+            "| 월 | priodTitle (예: 2026.08) | 기간, 년월 |\n"
+            "| 지역 | sggNm (예: 경기도 이천시) | 시군구, 지역 |\n"
+            "| 수출금액 | expUsdAmt (천 달러) | 수출금액, 수출금액(천달러) |\n\n"
+            "- 없어도 되는 열: 품목 코드(hsSgn), 수집일(collected_at)"
+        )
+
+
 def load_upload() -> dict:
-    """수출 CSV를 받아 backend로 정제하고, 다른 구역이 쓸 업로드 결과를 돌려준다.
+    """수출 CSV(사용자 업로드 또는 예시 데이터)를 받아 backend로 정제하고, 다른 구역이 쓸 업로드 결과를 돌려준다.
 
     계약 (B, C, D 구역이 이 모양을 믿고 개발한다):
         반환 dict
@@ -70,50 +126,133 @@ def load_upload() -> dict:
         - session_state의 upload_key, upload_result에 마지막으로 처리한 파일의 key와 결과를 둔다.
           사이드바 필터를 움직이면 스크립트 전체가 다시 실행되는데, 그때마다 같은 CSV를 다시 정제하고
           data/exports.csv에 다시 저장하지 않기 위해서다. 새 파일(key가 다름)일 때만 정제, 저장한다.
+        - '예시 데이터로 바로 분석하기' 버튼은 samples/exports_normal.csv를 기존 read_uploaded_csv -> import_exports
+          파이프라인으로 그대로 통과시킨다.
+        - 데이터가 로드된 뒤에는 CSV 업로더를 사이드바 접이식 영역으로 옮겨 메인 화면 공간을 확보한다.
         - 처리할 수 없는 파일은 backend가 ValueError로 알린다. 원인과 고치는 방법을 보여 주고 멈춘다.
           그 밖의 예외는 코드 실수일 수 있어 잡지 않는다.
     """
-    st.subheader("수출 자료 업로드")
     if "upload_key" not in st.session_state:  # 초기화 관용구: 세션에서 처음 한 번만 만든다
         st.session_state.upload_key = None
         st.session_state.upload_result = None
+    if "upload_display_name" not in st.session_state:
+        st.session_state.upload_display_name = None
+    if "upload_is_sample" not in st.session_state:
+        st.session_state.upload_is_sample = False
+    if "upload_sample_requested" not in st.session_state:
+        st.session_state.upload_sample_requested = False
+    if "upload_last_sidebar_key" not in st.session_state:
+        st.session_state.upload_last_sidebar_key = None
 
-    uploaded = st.file_uploader(
-        "시군구별 수출 CSV를 끌어다 놓으세요",
-        type="csv",
-        key="upload_file",
-        help="- 관세청 시군구별 품목별 수출입실적 원자료(priodTitle, sggNm, expUsdAmt)\n"
-        "- 또는 한글 열 이름(기간, 시군구, 수출금액) CSV\n"
-        "- 인코딩: UTF-8, cp949(엑셀 기본)",
-    )
-    if uploaded is None:
-        st.info(
-            "**업로드 → 분석 시작**\n\n"
-            "- 대상: 생산 거점(이천시, 청주시) 메모리 반도체(HS 854232) 월별 수출 CSV\n"
-            "- 예시 파일: `samples/exports_normal.csv`\n"
-            "- 원자료: 공공데이터포털 '관세청_시군구별 품목별 수출입실적'\n\n"
-            "| 필요한 열 | 관세청 원자료 이름 | 한글 이름 예 |\n"
-            "|---|---|---|\n"
-            "| 월 | priodTitle (예: 2026.08) | 기간, 년월 |\n"
-            "| 지역 | sggNm (예: 경기도 이천시) | 시군구, 지역 |\n"
-            "| 수출금액 | expUsdAmt (천 달러) | 수출금액, 수출금액(천달러) |\n\n"
-            "- 없어도 되는 열: 품목 코드(hsSgn), 수집일(collected_at)"
+    pending_error: tuple[str, ValueError] | None = None
+    sample_handled = False
+
+    # 1) 예시 데이터 버튼 클릭 처리 (첫 화면·사이드바 버튼 공통, on_click 콜백으로 플래그 설정)
+    if st.session_state.upload_sample_requested:
+        st.session_state.upload_sample_requested = False
+        sample_handled = True
+        pending_error = _load_sample_csv()
+        # 사이드바 업로더에 이전 파일이 남아 있어도 예시 데이터 선택이 덮어쓰이지 않게 현재 사이드바 파일 key를 기록한다
+        existing_sidebar = st.session_state.get("upload_file_sidebar")
+        if existing_sidebar is not None:
+            st.session_state.upload_last_sidebar_key = (existing_sidebar.name, existing_sidebar.size)
+
+    # 2) 첫 화면 업로더에 방금 파일이 올라온 경우, 렌더링 전에 선처리해 즉시 사이드바 교체 모드로 전환한다
+    if st.session_state.upload_result is None and pending_error is None:
+        pending_main = st.session_state.get("upload_file")
+        if pending_main is not None:
+            main_key = (pending_main.name, pending_main.size)
+            try:
+                _import_source(pending_main, main_key, pending_main.name, is_sample=False)
+            except ValueError as exc:
+                pending_error = (pending_main.name, exc)
+
+    # 3) 사이드바: 예시 데이터 버튼(항상 노출) + 데이터 로드 후 CSV 교체 업로더(접이식)
+    sidebar_uploaded = None
+    with st.sidebar:
+        st.markdown("**분석 데이터**")
+        sidebar_sample_clicked = st.button(
+            "예시 데이터로 바로 분석하기",
+            key="upload_sample_sidebar",
+            on_click=_request_sample_load,
+            width="stretch",
+            help=f"- 저장소에 포함된 예시 파일(samples/{_SAMPLE_CSV_NAME})로 즉시 분석 실행",
         )
+        if sidebar_sample_clicked and not sample_handled:
+            sample_handled = True
+            pending_error = _load_sample_csv()
+        if st.session_state.upload_result is not None:
+            with st.expander("직접 준비한 CSV 파일로 교체하기 (최대 5MB)"):
+                sidebar_uploaded = st.file_uploader(
+                    "시군구별 수출 CSV 업로드",
+                    type="csv",
+                    key="upload_file_sidebar",
+                    help=_UPLOAD_FILE_HELP,
+                )
+        st.divider()
+
+    # 사이드바 접이식 영역에서 새 파일로 교체한 경우 처리
+    if sidebar_uploaded is None:
+        st.session_state.upload_last_sidebar_key = None
+    elif pending_error is None:
+        sidebar_key = (sidebar_uploaded.name, sidebar_uploaded.size)
+        if sidebar_key != st.session_state.upload_last_sidebar_key and sidebar_key != st.session_state.upload_key:
+            try:
+                _import_source(sidebar_uploaded, sidebar_key, sidebar_uploaded.name, is_sample=False)
+            except ValueError as exc:
+                pending_error = (sidebar_uploaded.name, exc)
+            else:
+                st.session_state.upload_last_sidebar_key = sidebar_key
+
+    if pending_error is not None and st.session_state.upload_result is not None:
+        _show_upload_error(*pending_error)
         st.stop()
 
-    upload_key = (uploaded.name, uploaded.size)
-    if st.session_state.upload_key != upload_key:  # 새 파일일 때만 정제하고 저장한다
-        try:
-            raw = backend.read_uploaded_csv(uploaded)  # UTF-8로 못 읽으면 seek(0) 후 cp949로 다시 읽는다
-            imported = backend.import_exports(raw)
-        except ValueError as exc:
-            _show_upload_error(uploaded.name, exc)
+    # 4) 데이터 로드 전 첫 화면: 예시 데이터 버튼 + CSV 업로더 + 접이식 형식 안내
+    if st.session_state.upload_result is None:
+        with st.container(border=True):
+            st.subheader("분석 시작하기")
+            st.markdown(
+                "- 별도 파일 준비 없이 **예시 데이터**로 바로 분석 결과를 확인하거나, 직접 준비한 수출 CSV를 업로드\n"
+                "- 대상: 생산 거점(이천시, 청주시) 메모리 반도체(HS 854232) 월별 수출 자료"
+            )
+            main_sample_clicked = st.button(
+                "예시 데이터로 바로 분석하기",
+                type="primary",
+                key="upload_sample_main",
+                on_click=_request_sample_load,
+                width="stretch",
+                help=f"- 저장소 예시 파일(samples/{_SAMPLE_CSV_NAME})을 불러와 바로 분석 실행",
+            )
+            uploaded = st.file_uploader(
+                "또는 직접 준비한 시군구별 수출 CSV를 끌어다 놓으세요",
+                type="csv",
+                key="upload_file",
+                help=_UPLOAD_FILE_HELP,
+            )
+        _render_upload_format_guide()
+
+        if main_sample_clicked and not sample_handled:
+            pending_error = _load_sample_csv()
+
+        if pending_error is not None:
+            _show_upload_error(*pending_error)
             st.stop()
-        st.session_state.upload_result = {"key": upload_key, "raw": raw, "imported": imported}
-        st.session_state.upload_key = upload_key
+
+        if st.session_state.upload_result is None:
+            if uploaded is None:
+                st.stop()
+            # 테스트 환경 등에서 st.file_uploader가 반환값만 직접 돌려준 경우 처리
+            upload_key = (uploaded.name, uploaded.size)
+            try:
+                _import_source(uploaded, upload_key, uploaded.name, is_sample=False)
+            except ValueError as exc:
+                _show_upload_error(uploaded.name, exc)
+                st.stop()
 
     upload = st.session_state.upload_result
     imported = upload["imported"]
+    display_name = st.session_state.upload_display_name or str(upload["key"][0])
     if imported["clean_rows"] == 0:
         stored_note = (
             "- 아래 화면: 이전에 저장된 수출 자료 기준"
@@ -121,15 +260,20 @@ def load_upload() -> dict:
             else "- 저장된 수출 자료도 없음 → 아래 지표와 차트가 비어 있을 수 있음"
         )
         st.warning(
-            f"**{_md_plain(uploaded.name)}: 새로 반영된 자료 없음**\n\n"
+            f"**{_md_plain(display_name)}: 새로 반영된 자료 없음**\n\n"
             "- 원인: 이천시, 청주시 메모리 반도체(HS 854232) 행 없음\n" + stored_note
         )
     else:
+        source_label = (
+            f"예시 데이터 ({_md_plain(display_name)})"
+            if st.session_state.upload_is_sample
+            else _md_plain(display_name)
+        )
         st.caption(
-            f"{_md_plain(uploaded.name)} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영"
+            f"현재 자료: {source_label} · {imported['raw_rows']:,}행 중 {imported['clean_rows']:,}행 반영 "
+            "· CSV 교체는 사이드바에서 가능"
         )
     return upload
-
 
 _UPLOAD_ERROR_HINTS = {
     "필수 열 누락": "첫 줄 열 이름에 월(priodTitle 또는 기간·년월), 지역(sggNm 또는 시군구·지역), "
@@ -140,6 +284,7 @@ _UPLOAD_ERROR_HINTS = {
     "인코딩 오류": "엑셀 '다른 이름으로 저장 > CSV UTF-8(쉼표로 분리)'로 다시 저장",
     "CSV 형식 오류": "쉼표로 구분된 CSV인지 확인 (.xlsx 확장자만 바꾼 파일은 읽을 수 없음)",
     "용량 초과": "상한 5MB, 10만 행 → 필요한 기간(예: 최근 2년)과 지역(이천시, 청주시)만 남겨 다시 저장",
+    "예시 파일 없음": "저장소의 alt/samples/exports_normal.csv 파일 존재 여부 확인",
 }
 
 _MISSING_COLUMN_LABELS = {
