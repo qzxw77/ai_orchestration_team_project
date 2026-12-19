@@ -757,11 +757,12 @@ def test_rg31_app_consensus_records_label_guards_none_window():
     exec(compile(ast.Module(body=[helper_node], type_ignores=[]), "app.py", "exec"), ns)
     label_fn = ns["_consensus_records_label"]
 
-    assert label_fn(None) == "컨센서스 기록 (기간 정보 없음)"
-    assert label_fn({"start": None, "end": None}) == "컨센서스 기록 (기간 정보 없음)"
-    assert label_fn({"start": "2026-10-28", "end": None}) == "컨센서스 기록 (기간 정보 없음)"
-    assert label_fn({"start": "2026-10-28", "end": "2026-10-20"}) == "컨센서스 기록 (아직 FQ1 기간 전)"
-    assert label_fn({"start": "2026-10-28", "end": "2026-12-04"}) == "컨센서스 기록 (2026-10-28\~2026-12-04, 이 분기가 FQ1인 기간)"
+    assert label_fn(None) == "증권가 예상 일별 기록 (기간 정보 없음)"
+    assert label_fn({"start": None, "end": None}) == "증권가 예상 일별 기록 (기간 정보 없음)"
+    assert label_fn({"start": "2026-10-28", "end": None}) == "증권가 예상 일별 기록 (기간 정보 없음)"
+    assert label_fn({"start": "2026-10-28", "end": "2026-10-20"}) == "증권가 예상 일별 기록 (아직 직전 분기 실적 발표 전)"
+    # 물결표는 마크다운 취소선이 되지 않게 이스케이프해 둔다 (raw string으로 비교)
+    assert label_fn({"start": "2026-10-28", "end": "2026-12-04"}) == r"증권가 예상 일별 기록 (2026-10-28\~2026-12-04)"
     assert "st.expander(_consensus_records_label(window))" in app_source
 
 

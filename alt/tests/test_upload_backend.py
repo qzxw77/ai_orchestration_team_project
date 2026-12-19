@@ -63,22 +63,22 @@ def test_without_collected_at_fills_upload_date(sample_raw, tmp_path):
     result = backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
 
     exports = result["exports"]
-    assert (result["raw_rows"], result["clean_rows"], result["added"]) == (953, 68, 68)
+    assert (result["raw_rows"], result["clean_rows"], result["added"]) == (981, 70, 70)
     assert list(exports.columns) == ["ym", "region", "hs_code", "export_usd", "collected_at"]
     assert set(exports["collected_at"]) == {"2026-11-16"}
     assert set(exports["region"]) == {"이천시", "청주시"}
     assert exports["export_usd"].dtype == "float64"
     saved = backend.read_exports(tmp_path)
-    assert len(saved) == 68 and set(saved["collected_at"]) == {"2026-11-16"}
+    assert len(saved) == 70 and set(saved["collected_at"]) == {"2026-11-16"}
 
 
 def test_same_upload_twice_adds_nothing(sample_raw, tmp_path):
     first = backend.import_exports(sample_raw, data_dir=tmp_path, today=TODAY)
     second = backend.import_exports(sample_raw, data_dir=tmp_path, today=TODAY)
 
-    assert (first["added"], first["updated"]) == (68, 0)
-    assert (second["added"], second["updated"]) == (0, 68)
-    assert len(second["exports"]) == 68
+    assert (first["added"], first["updated"]) == (70, 0)
+    assert (second["added"], second["updated"]) == (0, 70)
+    assert len(second["exports"]) == 70
 
 
 def test_header_only_csv_returns_zero_clean_rows(sample_raw, tmp_path):

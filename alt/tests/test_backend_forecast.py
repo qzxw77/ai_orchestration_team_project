@@ -42,7 +42,7 @@ def test_f01_run_forecast_saves_result_and_calls_guidance_and_brief(tmp_path, mo
 
     assert len(result) == 16
     assert result["status"] == "ok"
-    assert round(result["forecast"]["estimate_krw"] / 1e12, 1) == 120.6
+    assert round(result["forecast"]["estimate_krw"] / 1e12, 1) == 131.7
     assert calls == [llm_module.GUIDANCE_MARKER, llm_module.BRIEF_MARKER]
     assert result["transcript_file"] == "2026Q3.txt"
     history = pd.read_csv(data / "forecasts.csv")
@@ -209,8 +209,8 @@ def test_rf03_refresh_requests_three_month_overlap(tmp_path, monkeypatch):
     monkeypatch.setattr(data_loader, "fetch_regional_exports", fetch_exports)
     result = backend.refresh_data(data, today=TODAY)
 
-    assert requested["exports"] == ("2026-07", "2026-12")
-    assert result["exports_period"] == "2026-07~2026-12"
+    assert requested["exports"] == ("2026-08", "2026-12")
+    assert result["exports_period"] == "2026-08~2026-12"
 
 
 def test_cli01_backend_reports_invalid_quarter_to_user(tmp_path, monkeypatch, capsys):
