@@ -605,7 +605,7 @@ def test_sec6_injection_text_in_uploaded_csv_never_reaches_llm(fake_claude, tmp_
         result = backend.run_forecast("2026Q4", data_dir=data_dir, today=TODAY)
         runs[label] = SimpleNamespace(imported=imported, result=result, requests=fake_claude.requests[first:])
     clean, hit = runs["clean"], runs["attacked"]
-    assert hit.imported["clean_rows"] == clean.imported["clean_rows"] == 68
+    assert hit.imported["clean_rows"] == clean.imported["clean_rows"] == 70
     assert hit.result["facts"] == clean.result["facts"]
     assert len(hit.requests) == 2, "가이던스, 브리프 요청 2건이 잡혀야 한다"
     sent = json.dumps([{"system": r["system"], "messages": r["messages"]} for r in hit.requests], ensure_ascii=False)
@@ -694,7 +694,7 @@ def test_sec7_bad_upload_shows_cause_and_fix_only(tmp_path, monkeypatch, kind):
         errors = "\n".join(error.value for error in app.error).replace("\\", "")  # 마크다운 이스케이프를 고쳐도 통과
         assert f"{name} 처리 실패" in errors and "원인: " in errors
         assert "고친 파일을 다시 업로드" in "\n".join(block.value for block in app.markdown)
-        assert "① 매출 예측" not in {header.value for header in app.subheader}  # 아래 구역을 그리지 않고 멈춤
+        assert not any("분석 결과 한눈에 보기" in header.value for header in app.subheader)  # 아래 구역을 그리지 않고 멈춤
         assert not (s.data_dir / "exports.csv").exists()                     # 저장하지 않음
         _assert_no_internal_details(_screen_text(app), tmp_path)
 
