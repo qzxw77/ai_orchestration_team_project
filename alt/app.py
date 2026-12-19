@@ -86,7 +86,7 @@ _GLOSSARY_ITEMS = (
     ("수출 대비 매출 배수", "원화로 바꾼 수출액 1원어치가 기업 매출 몇 원으로 이어지는지 보여주는 배수"),
     ("필요한 수출액 (함의 수출)", "증권가나 리포트가 예상한 매출이 나오려면 이천·청주에서 나와야 할 분기 수출 규모"),
     ("회사 전망 (가이던스)", "회사가 지난 분기 실적 발표회(컨퍼런스콜)에서 밝힌 다음 분기 출하·가격 전망"),
-    ("깜짝 실적 여부 (서프라이즈)", "실제 매출이 증권가 예상 평균보다 5.3% 넘게 높거나(상회) 낮았던(하회) 경우"),
+    ("깜짝 실적 여부 (서프라이즈)", "실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높거나(상회) 낮았던(하회) 경우"),
     ("평균 오차율 (MAPE)", "과거 예상치가 실제 매출과 평균 몇 % 빗나갔는지 나타내는 지표"),
     ("단순 기준", "매 분기 무조건 '예상 수준'이라고만 답했을 때 맞힌 횟수 (알트 성적 비교 기준)"),
 )
@@ -541,8 +541,110 @@ def _select_forecast_quarter() -> str:
     )
 
 
+def _is_real_number(value: object) -> bool:
+    """bool이 아닌 유한한 숫자(int, float)인지 확인한다."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf")
+
+
+def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple[bool, str]:
+    """상단 요약 카드의 신뢰도·한계 안내 배너 문구와 주의 강조(warning) 여부를 만든다."""
+    forecast = result.get("forecast") or {}
+    months = forecast.get("months_available")
+    has_months = isinstance(months, int) and not isinstance(months, bool)
+
+    band_width = None
+    wide_band = False
+    if consensus_view is not None:
+        comparison = consensus_view.get("comparison") or {}
+        if _is_real_number(comparison.get("band_width_pctp")):
+            band_width = float(comparison["band_width_pctp"])
+        wide_band = bool(comparison.get("wide_band"))
+
+    if band_width is None:
+        est = forecast.get("estimate_krw")
+        low = forecast.get("lower_krw")
+        high = forecast.get("upper_krw")
+        if _is_real_number(est) and _is_real_number(low) and _is_real_number(high) and est > 0:
+            band_width = float((high - low) / est * 100.0)
+            wide_band = band_width > 30.0
+
+    band_method = forecast.get("band_method")
+    half_width = forecast.get("band_half_width_pct")
+    error_count = forecast.get("band_error_count")
+    has_error_count = isinstance(error_count, int) and not isinstance(error_count, bool) and error_count > 0
+    if band_method == "past_error" and _is_real_number(half_width):
+        if has_error_count:
+            basis = f"과거 {error_count}개 분기 오차(±{float(half_width):.1f}%) 기반"
+        else:
+            basis = f"과거 오차(±{float(half_width):.1f}%) 기반"
+    elif band_method == "ratio_range":
+        basis = "과거 4개 분기 수출 대비 매출 배수 범위 기반"
+    else:
+        basis = "과거 오차 기반"
+
+    is_caution = (has_months and months <= 1) or wide_band
+    parts: list[str] = []
+    if has_months:
+        if months < 3:
+            parts.append(f"분기 3개월 중 {months}개월 수출만 반영 (남은 {3 - months}개월은 월평균 보정)")
+        else:
+            parts.append("분기 3개월 수출 모두 반영")
+    if band_width is not None:
+        if wide_band:
+            parts.append(f"예상 범위 폭이 예상 매출의 {band_width:.1f}%로 넓음 (30% 초과)")
+        else:
+            parts.append(f"예상 범위 폭은 예상 매출의 {band_width:.1f}%")
+    parts.append(f"산출 근거: {basis}")
+
+    body = " · ".join(parts)
+    if is_caution:
+        return True, f"**분석 신뢰도·한계 (주의):** {body} → 불확실성이 크므로 단독 판단보다 보조 참고용"
+    return False, f"**분석 신뢰도·한계:** {body}"
+
+
+def _format_guidance_comparison(result: dict) -> str:
+    """회사 전망(가이던스)과 방향 비교 결과 및 '판단 불가' 구체 사유를 한 줄 문자열로 만든다."""
+    consistency = result.get("consistency") or {}
+    guidance = result.get("guidance") or {}
+    status = consistency.get("status") or (result.get("facts") or {}).get("consistency")
+    label = _format_consistency_ko(status)
+
+    if status == "판단불가" or label == "판단 불가":
+        reason = _guidance_unknown_reason(result, guidance, consistency)
+        return f"**{label}** ({reason})"
+
+    f_dir = consistency.get("forecast_direction")
+    g_dir = consistency.get("guidance_direction")
+    if f_dir and g_dir:
+        return f"**{label}** (알트 예상 {f_dir} · 회사 전망 {g_dir})"
+    return f"**{label}**"
+
+
+def _guidance_unknown_reason(result: dict, guidance: dict, consistency: dict) -> str:
+    """가이던스 방향 비교가 '판단 불가'인 구체 사유를 반환한다."""
+    if result.get("transcript_file") is None or guidance.get("status") == "empty_input":
+        return "직전 분기 실적발표 자료 없음"
+    if guidance.get("status") == "parse_error":
+        return "실적발표 자료에서 회사 전망 추출 실패"
+
+    f_dir = consistency.get("forecast_direction")
+    g_dir = consistency.get("guidance_direction")
+    if f_dir is None:
+        return "직전 분기 확정 매출 없어 변화 방향 비교 불가"
+    if f_dir == "보합":
+        return "알트 예상 매출 변화가 ±2% 이내로 뚜렷한 방향 없음"
+    if g_dir is None:
+        outlook = guidance.get("price_outlook")
+        if outlook == "보합":
+            return "회사 가격 전망이 보합이라 상승·하락 방향 비교 불가"
+        if outlook in ("언급없음", "NA", None):
+            return "회사 발표에 뚜렷한 가격·출하 방향 언급 없음"
+        return "회사 발표의 가격 전망과 D램 출하 방향이 엇갈림"
+    return "방향 비교에 필요한 정보 부족"
+
+
 def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> None:
-    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, AI 요약 브리프, 보조 상태를 함께 보여 준다."""
+    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 신뢰도·한계 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
     facts = result["facts"]
     forecast = result.get("forecast") or {}
     quarter_ko = _format_quarter_ko(facts["quarter"])
@@ -563,7 +665,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
         months_value = facts["months"]
 
     half_width = forecast.get("band_half_width_pct")
-    range_delta = f"과거 오차 ±{half_width:.1f}% 적용" if isinstance(half_width, (int, float)) else None
+    range_delta = f"과거 오차 ±{float(half_width):.1f}% 적용" if _is_real_number(half_width) else None
 
     with st.container(border=True):
         st.subheader(
@@ -606,6 +708,12 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
             "- 반영된 달이 적을수록 예상의 불확실성 증가",
         )
 
+        is_caution, reliability_text = _reliability_banner_info(result, consensus_view)
+        if is_caution:
+            st.warning(reliability_text)
+        else:
+            st.info(reliability_text)
+
         brief = result["brief"]
         with st.container(border=True):
             st.markdown(f"**AI 핵심 요약 브리프 ({quarter_ko})**")
@@ -617,9 +725,8 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
 
         st.markdown(
             f"- 최근 월 수출: **{_format_anomaly_ko(facts['anomaly'])}**\n"
-            f"- 회사 전망과 방향 비교: **{_format_consistency_ko(facts['consistency'])}**"
+            f"- 회사 전망과 방향 비교: {_format_guidance_comparison(result)}"
         )
-
 
 def _show_forecast_error(quarter: str, exc: Exception) -> None:
     """run_forecast가 낸 오류의 원인과 확인할 곳을 보여 준다."""
@@ -857,6 +964,43 @@ def _simplify_window_note(note: str) -> str:
     )
 
 
+def _show_track_score_banner(summary: dict) -> None:
+    """사후 검증 차트 상단에 과거 판정 적중률과 단순 기준('예상 수준' 고정) 대조 결과를 강조 표시한다."""
+    scored = summary["scored"]
+    eval_total = summary["eval_total"]
+    alt_hits = summary["alt_hits"]
+    baseline_hits = summary["baseline_hits"]
+    period_ko = _format_quarter_range_ko(summary["quarters"] if scored > 0 else summary["eval_period"])
+
+    if scored <= 0:
+        st.info(
+            f"**과거 판정 적중률: 집계 가능 분기 없음** ({_md_tilde(period_ko)} 기준 자료 부족)"
+        )
+        return
+
+    hit_rate = alt_hits / scored * 100.0
+    scope_note = (
+        f"{_md_tilde(period_ko)} 기준"
+        if scored == eval_total
+        else f"평가 기간 {eval_total}개 분기 중 자료가 있는 {scored}개 분기({_md_tilde(period_ko)}) 기준"
+    )
+    headline = (
+        f"**과거 판정 적중률: {alt_hits} / {scored}회 ({hit_rate:.1f}%) · "
+        f"단순 기준('예상 수준' 고정) {baseline_hits}회**"
+    )
+    if alt_hits <= baseline_hits:
+        gap_note = (
+            "단순 기준과 동일"
+            if alt_hits == baseline_hits
+            else f"단순 기준보다 {baseline_hits - alt_hits}회 낮음"
+        )
+        st.warning(f"{headline} — {gap_note} ({scope_note}) → 단독 판단이 아닌 보조 참고용")
+    else:
+        st.info(
+            f"{headline} — 단순 기준 대비 +{alt_hits - baseline_hits}회 우위 ({scope_note}, 참고용)"
+        )
+
+
 def _show_quarter_track(result: dict) -> None:
     """과거 분기의 실제 매출, 알트 예상 매출(범위), 증권가 예상 평균과 현재 분기 예상을 그래프와 검증 표로 보여 준다.
 
@@ -866,7 +1010,9 @@ def _show_quarter_track(result: dict) -> None:
     track = backend.quarter_track_table(result)
     if len(track) == 0:
         return
+    summary = backend.track_summary(track)
     st.markdown("**과거 분기별 예측 정확도 검증**")
+    _show_track_score_banner(summary)
     long = backend.track_chart_long(track)
     labels = list(backend.TRACK_SERIES_LABELS.values())
     color = alt.Color("series:N", title=None, scale=alt.Scale(domain=labels, range=["#333333", "#4C78A8", "#E45756"]))
@@ -887,7 +1033,6 @@ def _show_quarter_track(result: dict) -> None:
             x=x, y=y, color=color, tooltip=tooltip),
     ]
     st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
-    summary = backend.track_summary(track)
     track_table = backend.track_display_table(track)
     st.dataframe(
         track_table,
@@ -903,15 +1048,11 @@ def _show_quarter_track(result: dict) -> None:
             },
         ),
     )
-    period_ko = _format_quarter_range_ko(summary["quarters"] if summary["scored"] > 0 else summary["eval_period"])
     st.caption(
         "- 채운 점과 선: 지난 분기, 3개월 수출이 모두 나온 시점(분기 끝난 다음 달 16일) 기준으로 다시 계산한 값\n"
         "- 속이 빈 마름모와 점선 범위: 실적 발표 전 현재 분기의 예상 값 (기준 시점이 달라 선으로 잇지 않음)\n"
-        f"- 과거 성적 ({_md_tilde(period_ko)}): {summary['scored']}개 분기 중 알트 판정 적중 {summary['alt_hits']}회 · "
-        f"단순 기준(매번 '예상 수준' 고정) {summary['baseline_hits']}회\n"
-        "- 깜짝 실적 여부: 실제 매출이 증권가 예상 평균보다 5.3% 넘게 높으면 '상회', 낮으면 '하회'"
+        "- 깜짝 실적 여부: 실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높으면 '상회', 낮으면 '하회'"
     )
-
 
 def _md_tilde(text: str) -> str:
     """마크다운에서 "~"가 취소선으로 바뀌지 않게 이스케이프한다."""
