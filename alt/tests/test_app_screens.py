@@ -91,9 +91,16 @@ def _run_app(
             return _Upload({upload.name!r}, _content)
 
         st.file_uploader = _fake_file_uploader
+        # 실제 브라우저처럼 시작 화면 업로더 값이 실행 전에 session_state에 들어 있게 한다 (load_upload 선처리 경로)
+        if "upload_file" not in st.session_state:
+            st.session_state["upload_file"] = _Upload({upload.name!r}, _content)
         if {bool(capture_charts)!r}:
             _chart_log = {str(chart_log)!r}
-            _real_altair_chart = st.altair_chart
+            # AppTest는 Rerun마다 이 감싸개를 다시 실행하므로 원래 함수를 한 번만 잡아 둔다
+            # (st.altair_chart를 그대로 잡으면 이전 실행의 기록 함수가 겹겹이 이어져 이전 차트가 파일에 함께 남는다)
+            if not hasattr(st, "_alt_test_real_altair_chart"):
+                st._alt_test_real_altair_chart = st.altair_chart
+            _real_altair_chart = st._alt_test_real_altair_chart
             _recorded_charts = []
 
             def _recording_altair_chart(spec, *args, **kwargs):
@@ -106,6 +113,7 @@ def _run_app(
                 return _real_altair_chart(spec, *args, **kwargs)
 
             st.altair_chart = _recording_altair_chart
+        __file__ = {str(ALT_DIR / "app.py")!r}  # app.py가 samples/ 경로를 __file__ 기준으로 찾는다
         exec(compile(open({str(ALT_DIR / "app.py")!r}, encoding="utf-8").read(), "app.py", "exec"))
     """), encoding="utf-8")
     monkeypatch.setenv("ALT_DATA_DIR", str(data))
@@ -124,6 +132,10 @@ def _run_app(
         for name in [name for name in sys.modules if name == "backend" or name.startswith("hynix_nowcast")]:
             del sys.modules[name]
         sys.modules.update(saved)
+        import streamlit as st  # 감싸개가 바꾼 st.altair_chart를 다음 테스트 전에 되돌린다
+
+        if hasattr(st, "_alt_test_real_altair_chart"):
+            st.altair_chart = st._alt_test_real_altair_chart
     return app
 
 
@@ -223,8 +235,9 @@ def test_e2e06_announced_verdicts_and_forecastable_quarter_options(tmp_path, mon
 
     assert not app.exception
     assert len(observed["options"]) == 8
-    assert observed["options"][0] == "2026Q4" and observed["options"][-1] == "2025Q1"
-    assert not any(quarter.startswith("2024Q") for quarter in observed["options"])
+    # AppTest의 options는 format_func(quarter_text)를 거친 화면 글자다
+    assert observed["options"][0] == "2026년 4분기" and observed["options"][-1] == "2025년 1분기"
+    assert not any(label.startswith("2024년") for label in observed["options"])
     # 상단 요약 카드와 탭 ① 모두 괄호 없는 '증권가 예상 대비'로 통일
     assert observed["2026Q3"]["알트 예상 매출"] == "104.4조 원"
     assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준"
@@ -467,7 +480,7 @@ def test_ap09_insufficient_history_keeps_exports_and_hides_brief(tmp_path, monke
 
     assert not app.exception
     options = list(app.sidebar.selectbox(key="forecast_quarter").options)
-    assert len(options) == 12 and "2024Q1" in options
+    assert len(options) == 12 and "2024년 1분기" in options  # 화면 글자(quarter_text)로 비교
     warnings = "\n".join(item.value for item in app.warning)
     assert "2024년 1분기 매출 예상 불가" in warnings
     assert "비교할 과거 실적 4개 분기 미만" in warnings
@@ -714,6 +727,9 @@ def test_ap12_consensus_band_chart_has_no_legend_and_direct_labels(tmp_path, mon
     assert "알트 예상 매출" in band_text and "증권가 예상 평균" in band_text
     assert "domain" in band_text
     assert any("**알트 예상 범위:**" in block.value for block in app.markdown)
+    # Streamlit(width="stretch")은 height를 X축까지 포함한 전체 높이로 맞춘다. 105면 점 위 수치가 잘리므로 150 이상
+    assert band_spec.get("height", 0) >= 150
+    assert '"tickCount": 6' in band_text  # X축 눈금이 2조 원 간격 25개로 촘촘해지지 않게
 
 
 def test_ap13_charts_fix_zoom_region_colors_internal_names_and_checkbox(tmp_path, monkeypatch):
@@ -739,7 +755,7 @@ def test_ap13_charts_fix_zoom_region_colors_internal_names_and_checkbox(tmp_path
     assert '"labelAngle": 0' in json.dumps(track_spec, ensure_ascii=False)
 
     # 2) 수출 차트 지역 색이 알트(#2563EB), 증권가(#D97706) 색과 겹치지 않는다
-    exports_spec = _find_chart(specs, '"field": "export_100m_usd"')
+    exports_spec = _find_chart(specs, '"field": "region"')
     color_ranges = [
         node["scale"]["range"]
         for node in _walk_json(exports_spec)

@@ -355,6 +355,8 @@ E2E-01부터 차례로 하고, 뒤 시나리오는 앞 시나리오의 화면 �
 | C2-2 | test_app_screens.py AP01, AP10과 315행 재시도 버튼, test_security_final.py `test_sec8_retryable_llm_failure_offers_retry_and_recovers`, `test_sec7_llm_failure_shows_cause_without_exception_text`(729행) | 사이드바 순서, 위젯 key `forecast_llm_retry` | 새 key와 사이드바 순서. 729행 부재 단언도 `forecast_llm_retry`로 바꿈 (옛 key로 두면 늘 통과) |
 | C3-1~C3-3 | test_app_screens.py AP01, AP10 등 | 탭 소제목(`st.markdown("#### ...")`), 배너 문구(한 줄에 한 가지), 지표 라벨 통일, 적중 툴팁, 용어 사전 | 3장 3.7 문구로 갱신 (subheader 단언은 markdown 단언으로) |
 | C4-1, C4-2 | (새로) 차트 사양 점검, timeline_chart_meta 단위 테스트, 체크박스 key `consensus_show_labels` | 범례 중복, `.interactive()` 삭제, 차트 이름에 내부 값 없음, 지역 색 | 감싸개 스크립트에서 `st.altair_chart`를 감싸 넘어간 사양(JSON)을 기록하고 legend, params, name, 색 값을 확인 |
+| C5-1 | test_app_screens.py 감싸개 `_run_app`과 AP01, E2E06, E2E09, AP09, AP13 | 감싸개: 시작 화면 업로더 값이 session_state에 없어 시작 카드가 분석 화면과 함께 그려짐, app.py의 `__file__`이 감싸개 경로라 예시 파일을 못 찾음, 차트 기록 함수가 Rerun마다 겹쳐 이전 실행의 차트가 파일에 함께 남음<br>기대값: selectbox `options`(화면 글자)를 `'YYYYQn'`과 비교, 수출 차트를 `export_100m_usd`로 찾아 리포트 비교 차트가 먼저 걸림 | 감싸개: 실행 전 `session_state["upload_file"]`에 가짜 파일, `__file__`을 app.py 경로로, 원래 `st.altair_chart`를 한 번만 잡고 테스트 뒤 되돌림<br>기대값: options는 `'2026년 4분기'`, `'2025년 1분기'`, `'2024년 1분기'`처럼 화면 글자로, 수출 차트는 `"field": "region"`으로 찾음 |
+| C5-2 | test_app_screens.py AP12 | 범위 막대 높이 105 (Streamlit `width="stretch"`는 X축까지 포함한 전체 높이라 점 위 수치가 잘림), X축 눈금 25개 | 사양 `height` 150 이상, X축 `tickCount` 6 확인 (C5-2t에서 xfail strict로 먼저 추가, 기존 코드에서 `105 >= 150` 실패 확인) |
 
 옛 이름이 없는지 보는 부재 단언(`not in`, `not any`)은 이름을 바꾸는 커밋에서 새 이름으로 함께 고친다. 옛 이름으로 두면 늘 통과해 검사가 사라진다.
 

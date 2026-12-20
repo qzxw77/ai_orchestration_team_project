@@ -37,7 +37,7 @@ st.caption(backend.DISCLAIMER)
 
 
 # =============================================================================
-# 화면 표시용 용어·문구 도우미 (backend 계약을 바꾸지 않고 표시 문자열만 순화)
+# 화면 표시 도우미 (차트 색과 공통 스타일, 짧은 상태 이름, 사이드바 정보). 화면 용어 자체는 backend 표시 상수와 표가 만든다
 # =============================================================================
 _COLOR_ALT = "#2563EB"
 _COLOR_BAND = "#93C5FD"
@@ -724,7 +724,8 @@ def render_consensus(result: dict | None) -> None:
 
     계약:
         result: render_forecast()의 반환값. None이면 안내만 보여 준다.
-        session_state와 위젯은 쓰지 않는다 (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
+        session_state는 쓰지 않고 위젯은 consensus_show_labels(체크박스), consensus_track_period(라디오) 두 개만 둔다
+        (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
         FileNotFoundError, ValueError만 잡고 그 밖의 예외는 잡지 않는다. 실패해도 다른 구역은 계속 그려진다.
         판정과 지표는 예측 실행일 이전 최신 컨센서스로 정하고, 추이 그래프와 기록 표는
         backend.consensus_window 기간(직전 분기 실적 발표일~이번 분기 발표 전날)만 보여 준다.
@@ -848,6 +849,11 @@ def _band_label_layout(
     return domain_min, domain_max, layout
 
 
+# Streamlit은 width="stretch" 차트의 height를 X축과 축 제목까지 포함한 전체 높이로 맞춘다(autosize fit).
+# 105로 두면 그림 영역이 약 30px만 남아 점 위 수치가 위로 잘리고 점 아래 이름이 X축 눈금과 겹친다
+_BAND_CHART_HEIGHT = 150
+
+
 def _show_consensus_band(view: dict, result: dict) -> None:
     """이중 트랙 범위 막대 위에 알트 예상 매출과 증권가 예상 평균을 직접 라벨로 그린다 (범례 없음)."""
     forecast, consensus = result["forecast"], view["consensus"]
@@ -861,7 +867,7 @@ def _show_consensus_band(view: dict, result: dict) -> None:
 
     row_label = "매출"
     x_scale = alt.Scale(domain=[domain_min, domain_max], nice=False)
-    x_axis = alt.Axis(labelColor=_COLOR_AXIS_TEXT, titleColor=_COLOR_AXIS_TEXT)
+    x_axis = alt.Axis(labelColor=_COLOR_AXIS_TEXT, titleColor=_COLOR_AXIS_TEXT, tickCount=6)
     y_enc = alt.Y("row:N", title=None, axis=None)
 
     rail = (
@@ -916,7 +922,7 @@ def _show_consensus_band(view: dict, result: dict) -> None:
 
     chart = (
         alt.layer(*layers)
-        .properties(height=105)
+        .properties(height=_BAND_CHART_HEIGHT)
         .configure_view(strokeWidth=0)
         .configure_axis(
             labelColor=_COLOR_AXIS_TEXT,
