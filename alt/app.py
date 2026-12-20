@@ -117,6 +117,12 @@ def _render_sidebar_glossary() -> None:
             st.markdown("\n".join(f"- **{term}**: {desc}" for term, desc in _GLOSSARY_ITEMS))
 
 
+def _stop_with_sidebar() -> None:
+    """시작 화면에서 멈추기 전에 사이드바 정보를 먼저 그린 뒤 실행을 중단한다."""
+    _render_sidebar_glossary()
+    st.stop()
+
+
 # =============================================================================
 # A. 업로드와 입력 방어 (담당: 조현모)
 # =============================================================================
@@ -154,7 +160,7 @@ def _load_sample_csv() -> tuple[str, ValueError] | None:
         return (sample_label, ValueError(f"예시 파일 없음: {sample_label} 경로 확인 필요"))
     sample_key = (sample_label, os.path.getsize(_SAMPLE_CSV_PATH))
     try:
-        _import_source(_SAMPLE_CSV_PATH, sample_key, sample_label, is_sample=True)
+        _import_source(_SAMPLE_CSV_PATH, sample_key, _SAMPLE_CSV_NAME, is_sample=True)
     except ValueError as exc:
         return (sample_label, exc)
     return None
@@ -184,15 +190,15 @@ def load_upload() -> dict:
             key (tuple): (파일 이름, 파일 크기). 같은 파일인지 알아보는 값
             raw (DataFrame): backend.read_uploaded_csv 결과. 올린 원본 그대로(모든 값 문자열)
             imported (dict): backend.import_exports 결과. exports(DataFrame), raw_rows, clean_rows, added, updated(int)
-        업로드 전이거나 처리할 수 없는 파일이면 반환하지 않고 st.stop()으로 멈춘다.
+        업로드 전이거나 처리할 수 없는 파일이면 반환하지 않고 _stop_with_sidebar()로 멈춘다.
 
     구현 메모:
         - session_state의 upload_key, upload_result에 마지막으로 처리한 파일의 key와 결과를 둔다.
           위젯을 움직이면 스크립트 전체가 다시 실행되는데, 그때마다 같은 CSV를 다시 정제하고
           data/exports.csv에 다시 저장하지 않기 위해서다. 새 파일(key가 다름)일 때만 정제, 저장한다.
-        - '예시 데이터로 바로 분석하기' 버튼은 samples/exports_normal.csv를 기존 read_uploaded_csv -> import_exports
-          파이프라인으로 그대로 통과시킨다.
-        - 데이터가 로드된 뒤에는 CSV 업로더를 사이드바 접이식 영역으로 옮겨 메인 화면 공간을 확보한다.
+        - '예시 데이터로 바로 분석하기' 버튼(시작 화면 전용)은 upload_sample_requested 콜백으로 다음 실행
+          시작점에서 samples/exports_normal.csv를 기존 read_uploaded_csv -> import_exports 파이프라인으로 읽는다.
+        - 데이터가 로드된 뒤의 CSV 교체와 예시 데이터 전환은 ⑤ 데이터 업로드 탭(render_upload_tab)에서 처리한다.
         - 처리할 수 없는 파일은 backend가 ValueError로 알린다. 원인과 고치는 방법을 보여 주고 멈춘다.
           그 밖의 예외는 코드 실수일 수 있어 잡지 않는다.
     """
@@ -205,23 +211,19 @@ def load_upload() -> dict:
         st.session_state.upload_is_sample = False
     if "upload_sample_requested" not in st.session_state:
         st.session_state.upload_sample_requested = False
-    if "upload_last_sidebar_key" not in st.session_state:
-        st.session_state.upload_last_sidebar_key = None
+    if "upload_last_tab_key" not in st.session_state:
+        st.session_state.upload_last_tab_key = None
 
     pending_error: tuple[str, ValueError] | None = None
     sample_handled = False
 
-    # 1) 예시 데이터 버튼 클릭 처리 (첫 화면·사이드바 버튼 공통, on_click 콜백으로 플래그 설정)
+    # 1) 시작 화면 예시 데이터 버튼 클릭 처리 (on_click 콜백으로 플래그 설정)
     if st.session_state.upload_sample_requested:
         st.session_state.upload_sample_requested = False
         sample_handled = True
         pending_error = _load_sample_csv()
-        # 사이드바 업로더에 이전 파일이 남아 있어도 예시 데이터 선택이 덮어쓰이지 않게 현재 사이드바 파일 key를 기록한다
-        existing_sidebar = st.session_state.get("upload_file_sidebar")
-        if existing_sidebar is not None:
-            st.session_state.upload_last_sidebar_key = (existing_sidebar.name, existing_sidebar.size)
 
-    # 2) 첫 화면 업로더에 방금 파일이 올라온 경우, 렌더링 전에 선처리해 즉시 사이드바 교체 모드로 전환한다
+    # 2) 시작 화면 업로더에 방금 파일이 올라온 경우, 렌더링 전에 선처리해 즉시 분석 화면으로 전환한다
     if st.session_state.upload_result is None and pending_error is None:
         pending_main = st.session_state.get("upload_file")
         if pending_main is not None:
@@ -231,49 +233,7 @@ def load_upload() -> dict:
             except ValueError as exc:
                 pending_error = (pending_main.name, exc)
 
-    # 3) 사이드바: 예시 데이터 버튼(항상 노출) + 데이터 로드 후 CSV 교체 업로더(접이식)
-    sidebar_uploaded = None
-    with st.sidebar:
-        st.markdown("**분석 데이터**")
-        sidebar_sample_clicked = st.button(
-            "예시 데이터로 바로 분석하기",
-            key="upload_sample_sidebar",
-            on_click=_request_sample_load,
-            width="stretch",
-            help=f"- 저장소에 포함된 예시 파일(samples/{_SAMPLE_CSV_NAME})로 즉시 분석 실행",
-        )
-        if sidebar_sample_clicked and not sample_handled:
-            sample_handled = True
-            pending_error = _load_sample_csv()
-        if st.session_state.upload_result is not None:
-            with st.expander("직접 준비한 CSV 파일로 교체하기 (최대 5MB)"):
-                sidebar_uploaded = st.file_uploader(
-                    "시군구별 수출 CSV 업로드",
-                    type="csv",
-                    key="upload_file_sidebar",
-                    help=_UPLOAD_FILE_HELP,
-                )
-        st.divider()
-
-    # 사이드바 접이식 영역에서 새 파일로 교체한 경우 처리
-    if sidebar_uploaded is None:
-        st.session_state.upload_last_sidebar_key = None
-    elif pending_error is None:
-        sidebar_key = (sidebar_uploaded.name, sidebar_uploaded.size)
-        if sidebar_key != st.session_state.upload_last_sidebar_key and sidebar_key != st.session_state.upload_key:
-            try:
-                _import_source(sidebar_uploaded, sidebar_key, sidebar_uploaded.name, is_sample=False)
-            except ValueError as exc:
-                pending_error = (sidebar_uploaded.name, exc)
-            else:
-                st.session_state.upload_last_sidebar_key = sidebar_key
-
-    if pending_error is not None and st.session_state.upload_result is not None:
-        _render_sidebar_glossary()
-        _show_upload_error(*pending_error)
-        st.stop()
-
-    # 4) 데이터 로드 전 첫 화면: 예시 데이터 버튼 + CSV 업로더 + 접이식 형식 안내
+    # 3) 데이터 로드 전 첫 화면: 예시 데이터 버튼 + CSV 업로더 + 접이식 형식 안내
     if st.session_state.upload_result is None:
         with st.container(border=True):
             st.subheader("분석 시작하기")
@@ -301,22 +261,19 @@ def load_upload() -> dict:
             pending_error = _load_sample_csv()
 
         if pending_error is not None:
-            _render_sidebar_glossary()
             _show_upload_error(*pending_error)
-            st.stop()
+            _stop_with_sidebar()
 
         if st.session_state.upload_result is None:
             if uploaded is None:
-                _render_sidebar_glossary()
-                st.stop()
+                _stop_with_sidebar()
             # 테스트 환경 등에서 st.file_uploader가 반환값만 직접 돌려준 경우 처리
             upload_key = (uploaded.name, uploaded.size)
             try:
                 _import_source(uploaded, upload_key, uploaded.name, is_sample=False)
             except ValueError as exc:
-                _render_sidebar_glossary()
                 _show_upload_error(uploaded.name, exc)
-                st.stop()
+                _stop_with_sidebar()
 
     upload = st.session_state.upload_result
     imported = upload["imported"]
@@ -331,17 +288,68 @@ def load_upload() -> dict:
             f"**{_md_plain(display_name)}: 새로 반영된 자료 없음**\n\n"
             "- 원인: 이천시, 청주시 메모리 반도체 수출 행 없음\n" + stored_note
         )
-    else:
-        source_label = (
-            f"예시 데이터 ({_md_plain(display_name)})"
-            if st.session_state.upload_is_sample
-            else _md_plain(display_name)
-        )
-        st.caption(
-            f"현재 자료: {source_label} · 전체 {imported['raw_rows']:,}행 중 분석에 쓴 행 {imported['clean_rows']:,}행 "
-            "· CSV 교체는 사이드바에서 가능"
-        )
     return upload
+
+
+def render_upload_tab(upload: dict) -> None:
+    """⑤ 데이터 업로드 탭: 현재 자료 상태를 보여 주고 새 CSV 또는 예시 데이터로 교체한다.
+
+    버튼과 업로더는 탭 안에서 바로 처리한다. 성공하면 session_state와 upload_last_tab_key를 갱신하고
+    st.rerun()으로 상단 요약과 ①~④ 탭을 새 자료로 다시 그린다.
+    교체 실패(ValueError)는 파일을 저장하지 않고 기존 upload_result를 유지한 채 탭 내부에만 오류를 보여 준다.
+    실패한 파일은 upload_last_tab_key에 기록하지 않아 업로더에 남아 있는 동안 같은 오류를 다시 보여 준다.
+    """
+    if "upload_last_tab_key" not in st.session_state:
+        st.session_state.upload_last_tab_key = None
+
+    st.markdown("#### 분석할 수출 자료 바꾸기")
+    imported = upload["imported"]
+    display_name = st.session_state.upload_display_name or str(upload["key"][0])
+    source_label = (
+        f"{_md_plain(display_name)} (예시 데이터)"
+        if st.session_state.upload_is_sample
+        else _md_plain(display_name)
+    )
+    st.markdown(
+        f"- 현재 자료: {source_label}\n"
+        f"- 전체 {imported['raw_rows']:,}행 중 분석에 쓴 행 {imported['clean_rows']:,}행"
+    )
+    sample_clicked = st.button(
+        "예시 데이터로 바로 분석하기",
+        key="upload_sample_tab",
+        help=f"- 저장소 예시 파일(samples/{_SAMPLE_CSV_NAME})을 불러와 바로 분석 실행",
+    )
+    tab_uploaded = st.file_uploader(
+        "직접 준비한 시군구별 수출 CSV 업로드 (최대 5MB)",
+        type="csv",
+        key="upload_file_tab",
+        help=_UPLOAD_FILE_HELP,
+    )
+
+    if tab_uploaded is None:
+        st.session_state.upload_last_tab_key = None
+
+    if sample_clicked:
+        sample_error = _load_sample_csv()
+        if sample_error is not None:
+            _show_upload_error(*sample_error)
+        else:
+            st.session_state.upload_last_tab_key = (
+                (tab_uploaded.name, tab_uploaded.size) if tab_uploaded is not None else None
+            )
+            st.rerun()
+    elif tab_uploaded is not None:
+        tab_key = (tab_uploaded.name, tab_uploaded.size)
+        if tab_key != st.session_state.upload_last_tab_key and tab_key != st.session_state.upload_key:
+            try:
+                _import_source(tab_uploaded, tab_key, tab_uploaded.name, is_sample=False)
+            except ValueError as exc:
+                _show_upload_error(tab_uploaded.name, exc)
+            else:
+                st.session_state.upload_last_tab_key = tab_key
+                st.rerun()
+
+    _render_upload_format_guide()
 
 
 _UPLOAD_ERROR_HINTS = {
@@ -1466,7 +1474,7 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 
 
 # =============================================================================
-# 실행 순서 (담당: 강민규). 상단 고정 요약(A → B) 뒤 4개 탭(E, F, C, D)으로 나눠 보여 준다.
+# 실행 순서 (담당: 강민규). 상단 고정 요약(A → B) 뒤 5개 탭(E, F, C, D, A)으로 나눠 보여 준다.
 # 예상하지 못한 예외(코드 실수)는 여기 한 곳에서만 잡는다 (보안 체크리스트 7-a). 화면에는 일반 안내만 보이고
 # Traceback은 로그(로컬 터미널, Cloud 로그)에만 남긴다. Community Cloud는 showErrorDetails를 고정해 설정으로는 숨길 수 없다.
 # st.stop(), st.rerun()은 Exception이 아닌 BaseException을 상속하므로 이 처리에 걸리지 않는다.
@@ -1476,8 +1484,14 @@ try:
     upload = load_upload()
     result = render_forecast(upload)
     _render_sidebar_glossary()
-    tab_consensus, tab_reports, tab_exports, tab_details = st.tabs(
-        ["① 시장 기대 비교", "② 증권사 리포트 종합", "③ 생산 거점 수출 현황", "④ 상세 데이터 표"]
+    tab_consensus, tab_reports, tab_exports, tab_details, tab_upload = st.tabs(
+        [
+            "① 시장 기대 비교",
+            "② 증권사 리포트 종합",
+            "③ 생산 거점 수출 현황",
+            "④ 상세 데이터 표",
+            "⑤ 데이터 업로드",
+        ]
     )
     with tab_consensus:
         render_consensus(result)
@@ -1487,6 +1501,8 @@ try:
         render_exports(upload)
     with tab_details:
         render_details(upload, result)
+    with tab_upload:
+        render_upload_tab(upload)
 except Exception:  # 이 한 곳만 허용 (test_app_screens.py AP04)
     import logging  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
 

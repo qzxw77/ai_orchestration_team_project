@@ -46,9 +46,11 @@ def _run_app(
     if actuals_text is not None:
         (data / "actuals.csv").write_text(actuals_text, encoding="utf-8")
     upload = Path(upload) if upload is not None else SAMPLE_UPLOAD
+    tab_control = tmp_path / "tab_upload_path.txt"
     wrapper = tmp_path / "app_wrapper.py"
     wrapper.write_text(textwrap.dedent(f"""
         import io
+        import os
         import sys
 
         sys.path.insert(0, {str(ALT_DIR)!r})
@@ -64,7 +66,19 @@ def _run_app(
 
         exec(compile({patch!r}, "<test-app-patch>", "exec"))
         _content = open({str(upload)!r}, "rb").read()
-        st.file_uploader = lambda *args, **kwargs: _Upload({upload.name!r}, _content)
+        _tab_control = {str(tab_control)!r}
+
+        def _fake_file_uploader(*args, **kwargs):
+            if kwargs.get("key") == "upload_file_tab":
+                if not os.path.exists(_tab_control):
+                    return None
+                raw_path = open(_tab_control, encoding="utf-8").read().strip()
+                if not raw_path:
+                    return None
+                return _Upload(os.path.basename(raw_path), open(raw_path, "rb").read())
+            return _Upload({upload.name!r}, _content)
+
+        st.file_uploader = _fake_file_uploader
         exec(compile(open({str(ALT_DIR / "app.py")!r}, encoding="utf-8").read(), "app.py", "exec"))
     """), encoding="utf-8")
     monkeypatch.setenv("ALT_DATA_DIR", str(data))
@@ -179,6 +193,7 @@ def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
 
 
 def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monkeypatch):
+    # 1) 시작 화면 오류: 저장하지 않고 멈춤
     app = _run_app(tmp_path, monkeypatch, upload=ALT_DIR / "samples" / "exports_missing_column.csv")
 
     assert not app.exception
@@ -190,6 +205,37 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not any("분석 결과 한눈에 보기" in header.value for header in app.subheader)  # 아래 구역을 그리지 않고 멈춤
     assert not (tmp_path / "data" / "exports.csv").exists()
+
+    # 2) 데이터 로드 뒤 ⑤ 탭 교체 실패: st.stop 없이 탭 안 오류만 보이고 기존 요약·①~④ 탭·exports.csv 유지
+    tab_dir = tmp_path / "tab_replace"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_with_missing_col(app):
+        exports_path = tab_dir / "data" / "exports.csv"
+        observed["before_bytes"] = exports_path.read_bytes()
+        observed["before_metrics"] = {metric.label: metric.value for metric in app.metric}
+        (tab_dir / "tab_upload_path.txt").write_text(
+            str(ALT_DIR / "samples" / "exports_missing_column.csv"), encoding="utf-8"
+        )
+        app.run()
+        observed["after_bytes"] = exports_path.read_bytes()
+        observed["after_metrics"] = {metric.label: metric.value for metric in app.metric}
+        observed["errors"] = _shown(app.error)
+        observed["subheaders"] = {header.value for header in app.subheader}
+        observed["tab_labels"] = [str(tab.label) for tab in app.tabs]
+        observed["sidebar_buttons"] = [button.key for button in app.sidebar.button]
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_with_missing_col)
+    assert not app_tab.exception
+    assert "exports_missing_column.csv 처리 실패" in observed["errors"]
+    assert "필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요" in observed["errors"]
+    assert "export_usd" not in observed["errors"]
+    assert observed["after_metrics"]["알트 예상 매출"] == observed["before_metrics"]["알트 예상 매출"] == "131.7조 원"
+    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= observed["subheaders"]
+    assert "⑤ 데이터 업로드" in observed["tab_labels"]
+    assert "upload_sample_sidebar" not in observed["sidebar_buttons"]
+    assert observed["after_bytes"] == observed["before_bytes"]
 
 
 @pytest.mark.parametrize(
@@ -248,6 +294,7 @@ def test_ap06_upload_size_and_encoding_errors_are_user_facing(tmp_path, monkeypa
                 "<sheetData/></worksheet>",
             )
 
+    # 1) 시작 화면 오류
     app = _run_app(tmp_path, monkeypatch, upload=upload)
 
     assert not app.exception
@@ -255,17 +302,58 @@ def test_ap06_upload_size_and_encoding_errors_are_user_facing(tmp_path, monkeypa
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not (tmp_path / "data" / "exports.csv").exists()
 
+    # 2) ⑤ 탭 교체 실패: 기존 요약·exports.csv·③ 탭 슬라이더(18개월) 유지
+    tab_dir = tmp_path / f"tab_{kind}"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_bad(app):
+        exports_path = tab_dir / "data" / "exports.csv"
+        app.slider(key="exports_months").set_value(18).run()
+        observed["before_bytes"] = exports_path.read_bytes()
+        (tab_dir / "tab_upload_path.txt").write_text(str(upload), encoding="utf-8")
+        app.run()
+        observed["after_bytes"] = exports_path.read_bytes()
+        observed["errors"] = _shown(app.error)
+        observed["metrics"] = {metric.label: metric.value for metric in app.metric}
+        observed["months"] = app.slider(key="exports_months").value
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_bad)
+    assert not app_tab.exception
+    assert expected in observed["errors"]
+    assert observed["metrics"]["알트 예상 매출"] == "131.7조 원"
+    assert observed["after_bytes"] == observed["before_bytes"]
+    assert observed["months"] == 18
+
 
 def test_ap07_header_only_upload_shows_warning_and_keeps_app_running(tmp_path, monkeypatch):
     header_only = tmp_path / "header_only.csv"
     header_only.write_text(SAMPLE_UPLOAD.read_text(encoding="utf-8-sig").splitlines()[0] + "\n", encoding="utf-8")
 
+    # 1) 시작 화면 업로드
     app = _run_app(tmp_path, monkeypatch, upload=header_only)
 
     assert not app.exception
     assert "새로 반영된 자료 없음" in "\n".join(item.value for item in app.warning)
     assert "2026년 4분기 매출 예상 불가" in "\n".join(item.value for item in app.warning)
     assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= {header.value for header in app.subheader}
+    assert "⑤ 데이터 업로드" in [str(tab.label) for tab in app.tabs]
+
+    # 2) 데이터 로드 뒤 ⑤ 탭에서 header_only로 교체: 경고 후 저장된 자료로 분석 유지
+    tab_dir = tmp_path / "tab_header"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_header_only(app):
+        (tab_dir / "tab_upload_path.txt").write_text(str(header_only), encoding="utf-8")
+        app.run()
+        observed["warnings"] = "\n".join(item.value for item in app.warning)
+        observed["metrics"] = {metric.label: metric.value for metric in app.metric}
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_header_only)
+    assert not app_tab.exception
+    assert "새로 반영된 자료 없음" in observed["warnings"]
+    assert observed["metrics"]["알트 예상 매출"] == "131.7조 원"
 
 
 def test_e2e09_cp949_upload_keeps_korean_values_in_original_table(tmp_path, monkeypatch):
@@ -275,13 +363,25 @@ def test_e2e09_cp949_upload_keeps_korean_values_in_original_table(tmp_path, monk
     upload = tmp_path / "exports_cp949.csv"
     raw.to_csv(upload, index=False, encoding="cp949")
 
-    app = _run_app(tmp_path, monkeypatch, upload=upload)
+    observed = {}
+
+    def switch_to_sample_and_back(app):
+        observed["cp949_md"] = _shown(app.markdown)
+        observed["cp949_raw"] = _dataframe_with(app, "korePrlstNm")
+        # ⑤ 탭 업로더에 cp949 파일이 남아 있는 상태에서 예시 데이터 버튼을 눌러도 덮어쓰이지 않아야 한다
+        (tmp_path / "tab_upload_path.txt").write_text(str(upload), encoding="utf-8")
+        app.run()
+        app.button(key="upload_sample_tab").click().run()
+        observed["sample_md"] = _shown(app.markdown)
+
+    app = _run_app(tmp_path, monkeypatch, upload=upload, actions=switch_to_sample_and_back)
 
     assert not app.exception
-    assert "전체 981행 중 분석에 쓴 행 70행" in _shown(app.caption)
-    original = _dataframe_with(app, "korePrlstNm")
-    assert "경기도 이천시" in set(original["sggNm"])
-    assert "메모리" in set(original["korePrlstNm"])
+    assert "전체 981행 중 분석에 쓴 행 70행" in observed["cp949_md"]
+    assert "현재 자료: exports_cp949.csv" in observed["cp949_md"]
+    assert "경기도 이천시" in set(observed["cp949_raw"]["sggNm"])
+    assert "메모리" in set(observed["cp949_raw"]["korePrlstNm"])
+    assert "현재 자료: exports_normal.csv (예시 데이터)" in observed["sample_md"]
 
 
 def test_ap08_missing_actuals_shows_forecast_error_and_other_sections(tmp_path, monkeypatch):
