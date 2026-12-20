@@ -744,3 +744,45 @@ def test_cs41_quarter_track_handles_missing_forecast_and_consensus(sample_result
 def test_cs42_t3_date_rejects_invalid_quarter():
     with pytest.raises(ValueError, match="분기 형식 오류"):
         backend.t3_date("2026Q5")
+
+
+def test_cw10_timeline_chart_meta_normal_and_edge_cases():
+    """timeline_chart_meta: 정상(최고/최저 2곳), 1곳, 하루뿐인 자료, 0행, 날짜 없음 경계를 확인한다."""
+    timeline = pd.DataFrame([
+        {"kind": backend.KIND_CONSENSUS, "name": backend.KIND_CONSENSUS, "date": "2026-10-28", "revenue_trillion": 120.0},
+        {"kind": backend.KIND_CONSENSUS, "name": backend.KIND_CONSENSUS, "date": "2026-11-18", "revenue_trillion": 127.4},
+        {"kind": backend.KIND_BROKER, "name": "유안타증권", "date": "2026-11-10", "revenue_trillion": 147.1},
+        {"kind": backend.KIND_BROKER, "name": "대신증권", "date": "2026-11-12", "revenue_trillion": 125.4},
+        {"kind": backend.KIND_BROKER, "name": "한국투자증권", "date": "2026-11-15", "revenue_trillion": 130.0},
+        {"kind": backend.KIND_ALT, "name": backend.KIND_ALT, "date": "2026-10-28", "revenue_trillion": 131.7},
+        {"kind": backend.KIND_ALT, "name": backend.KIND_ALT, "date": "2026-12-19", "revenue_trillion": 131.7},
+    ])
+    window = {"start": "2026-10-28", "end": "2026-12-19", "last_data_date": "2026-11-18"}
+    meta = backend.timeline_chart_meta(timeline, window)
+    assert set(meta.keys()) == {"start", "end", "x_start", "x_end", "broker_count", "major_brokers"}
+    assert (meta["start"], meta["end"]) == ("2026-10-28", "2026-11-18")  # 알트 가로선(12-19) 제외
+    assert (meta["x_start"], meta["x_end"]) == ("2026-10-28", "2026-11-19")
+    assert meta["broker_count"] == 3
+    assert [item["label"] for item in meta["major_brokers"]] == ["유안타증권 (147.1조)", "대신증권 (125.4조)"]
+
+    # 증권사 1곳 + 하루뿐인 자료 -> 라벨 1개, X축은 시작 하루 전부터
+    one_day = pd.DataFrame([
+        {"kind": backend.KIND_BROKER, "name": "A증권", "date": "2026-11-10", "revenue_trillion": 130.0},
+    ])
+    meta_one = backend.timeline_chart_meta(one_day, {"start": "2026-11-10", "end": "2026-11-10"})
+    assert (meta_one["x_start"], meta_one["x_end"]) == ("2026-11-09", "2026-11-11")
+    assert meta_one["broker_count"] == 1
+    assert [item["label"] for item in meta_one["major_brokers"]] == ["A증권 (130.0조)"]
+
+    # 0행 표 + window 날짜 있음
+    empty = pd.DataFrame(columns=["kind", "name", "date", "revenue_trillion"])
+    meta_empty = backend.timeline_chart_meta(empty, {"start": "2026-10-28", "end": "2026-12-19"})
+    assert (meta_empty["start"], meta_empty["end"]) == ("2026-10-28", "2026-12-19")
+    assert (meta_empty["x_start"], meta_empty["x_end"]) == ("2026-10-28", "2026-12-20")
+    assert meta_empty["broker_count"] == 0 and meta_empty["major_brokers"] == []
+
+    # 0행 표 + window에도 날짜 없음 -> 네 날짜 키 모두 ""
+    meta_none = backend.timeline_chart_meta(empty, {"start": None, "end": None})
+    assert meta_none == {
+        "start": "", "end": "", "x_start": "", "x_end": "", "broker_count": 0, "major_brokers": [],
+    }

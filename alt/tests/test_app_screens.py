@@ -6,6 +6,7 @@ backend는 가져올 때 data 폴더를 정하므로, 실행 동안만 backend�
 """
 
 import ast
+import json
 import re
 import shutil
 import sys
@@ -30,7 +31,16 @@ MULTI_ROWS = (
 
 
 def _run_app(
-    tmp_path, monkeypatch, reports_text=None, actuals_text=None, quarter=None, upload=None, remove=(), patch="", actions=None
+    tmp_path,
+    monkeypatch,
+    reports_text=None,
+    actuals_text=None,
+    quarter=None,
+    upload=None,
+    remove=(),
+    patch="",
+    actions=None,
+    capture_charts=False,
 ):
     from streamlit.testing.v1 import AppTest
 
@@ -47,9 +57,11 @@ def _run_app(
         (data / "actuals.csv").write_text(actuals_text, encoding="utf-8")
     upload = Path(upload) if upload is not None else SAMPLE_UPLOAD
     tab_control = tmp_path / "tab_upload_path.txt"
+    chart_log = tmp_path / "chart_specs.json"
     wrapper = tmp_path / "app_wrapper.py"
     wrapper.write_text(textwrap.dedent(f"""
         import io
+        import json
         import os
         import sys
 
@@ -79,6 +91,21 @@ def _run_app(
             return _Upload({upload.name!r}, _content)
 
         st.file_uploader = _fake_file_uploader
+        if {bool(capture_charts)!r}:
+            _chart_log = {str(chart_log)!r}
+            _real_altair_chart = st.altair_chart
+            _recorded_charts = []
+
+            def _recording_altair_chart(spec, *args, **kwargs):
+                if hasattr(spec, "to_dict"):
+                    _recorded_charts.append(spec.to_dict())
+                elif isinstance(spec, dict):
+                    _recorded_charts.append(spec)
+                with open(_chart_log, "w", encoding="utf-8") as _fp:
+                    json.dump(_recorded_charts, _fp, ensure_ascii=False)
+                return _real_altair_chart(spec, *args, **kwargs)
+
+            st.altair_chart = _recording_altair_chart
         exec(compile(open({str(ALT_DIR / "app.py")!r}, encoding="utf-8").read(), "app.py", "exec"))
     """), encoding="utf-8")
     monkeypatch.setenv("ALT_DATA_DIR", str(data))
@@ -649,3 +676,87 @@ def test_ap04b_modules_do_not_import_each_other(module):
         elif isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
     assert not any("hynix_nowcast" in name for name in imported)
+
+
+def _walk_json(obj):
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_json(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _walk_json(item)
+
+
+def _read_chart_specs(tmp_path) -> list[dict]:
+    return json.loads((tmp_path / "chart_specs.json").read_text(encoding="utf-8"))
+
+
+def _find_chart(specs: list[dict], needle: str) -> dict:
+    matches = [spec for spec in specs if needle in json.dumps(spec, ensure_ascii=False)]
+    assert matches, f"{needle!r}가 포함된 차트 사양 없음"
+    return matches[0]
+
+
+def test_ap12_consensus_band_chart_has_no_legend_and_direct_labels(tmp_path, monkeypatch):
+    """C4-1t/C4-1 (issue #36): 범위 막대 사양에 범례가 없고(중복 범례 제거), 직접 라벨과 X축 domain을 명시한다."""
+    app = _run_app(tmp_path, monkeypatch, capture_charts=True)
+    assert not app.exception
+    specs = _read_chart_specs(tmp_path)
+    band_spec = _find_chart(specs, '"field": "value_label"')
+    assert '"title": "매출 (조 원)"' in json.dumps(band_spec, ensure_ascii=False)
+
+    # 어떤 레이어에도 범례(legend)나 shape 인코딩이 없어야 한다
+    for node in _walk_json(band_spec):
+        assert node.get("legend") in (None, False), f"범위 막대에 범례가 남아 있음: {node}"
+        assert "shape" not in node, f"범위 막대에 shape 인코딩이 남아 있음: {node}"
+    band_text = json.dumps(band_spec, ensure_ascii=False)
+    assert "알트 예상 매출" in band_text and "증권가 예상 평균" in band_text
+    assert "domain" in band_text
+    assert any("**알트 예상 범위:**" in block.value for block in app.markdown)
+
+
+def test_ap13_charts_fix_zoom_region_colors_internal_names_and_checkbox(tmp_path, monkeypatch):
+    """C4-2t/C4-2 (issue #36): 과거 검증 확대 제거, 수출 지역 색 분리, 내부 이름 미노출, 체크박스 동작."""
+    observed = {}
+
+    def toggle_labels(app):
+        observed["specs_default"] = _read_chart_specs(tmp_path)
+        cb = app.checkbox(key="consensus_show_labels")
+        observed["default_checked"] = cb.value
+        cb.set_value(True).run()
+        observed["specs_labeled"] = _read_chart_specs(tmp_path)
+
+    app = _run_app(tmp_path, monkeypatch, actions=toggle_labels, capture_charts=True)
+    assert not app.exception
+    assert observed["default_checked"] is False
+    specs = observed["specs_default"]
+    assert len(specs) == 5
+
+    # 1) 과거 검증 차트에 확대 params가 없고(.interactive() 삭제), 분기 축 라벨은 가로(labelAngle=0)
+    track_spec = _find_chart(specs, '"field": "stage_label"')
+    assert not any("params" in node and node["params"] for node in _walk_json(track_spec))
+    assert '"labelAngle": 0' in json.dumps(track_spec, ensure_ascii=False)
+
+    # 2) 수출 차트 지역 색이 알트(#2563EB), 증권가(#D97706) 색과 겹치지 않는다
+    exports_spec = _find_chart(specs, '"field": "export_100m_usd"')
+    color_ranges = [
+        node["scale"]["range"]
+        for node in _walk_json(exports_spec)
+        if isinstance(node.get("scale"), dict) and isinstance(node["scale"].get("range"), list)
+    ]
+    assert color_ranges
+    used_colors = {c.upper() for rng in color_ranges for c in rng if isinstance(c, str)}
+    assert used_colors == {"#0F766E", "#7C3AED"}
+    assert "#2563EB" not in used_colors and "#D97706" not in used_colors
+    assert '"labelAngle": -45' in json.dumps(exports_spec, ensure_ascii=False)
+
+    # 3) 모든 차트 사양에 내부 이름('매출 컨센서스', '알트 추정', 'FQ1', '사후 재계산')이 없다
+    all_specs_text = json.dumps(specs, ensure_ascii=False)
+    for forbidden in ("매출 컨센서스", "알트 추정", "FQ1", "사후 재계산"):
+        assert forbidden not in all_specs_text, f"차트 사양에 내부 이름 {forbidden!r} 잔존"
+
+    # 4) 추이 그래프 체크박스(consensus_show_labels)를 켜면 주요 증권사 라벨 레이어가 추가된다
+    timeline_default = _find_chart(observed["specs_default"], '"interpolate": "step-after"')
+    timeline_labeled = _find_chart(observed["specs_labeled"], '"interpolate": "step-after"')
+    assert len(timeline_labeled["layer"]) == len(timeline_default["layer"]) + 1

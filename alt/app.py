@@ -40,9 +40,37 @@ st.caption(backend.DISCLAIMER)
 # 화면 표시용 용어·문구 도우미 (backend 계약을 바꾸지 않고 표시 문자열만 순화)
 # =============================================================================
 _COLOR_ALT = "#2563EB"
+_COLOR_BAND = "#93C5FD"
 _COLOR_CONSENSUS = "#D97706"
 _COLOR_ACTUAL = "#1F2937"
 _COLOR_BROKER = "#94A3B8"
+_COLOR_REGION_ICHEON = "#0F766E"
+_COLOR_REGION_CHEONGJU = "#7C3AED"
+_COLOR_GRID = "#E5E7EB"
+_COLOR_AXIS_TEXT = "#374151"
+
+
+def _style_chart(chart: alt.TopLevelMixin) -> alt.TopLevelMixin:
+    """차트 공통 스타일(외곽 테두리 제거, 점선 가로 그리드, 상단 가로 범례, 축 글자색)을 최상위 차트에 적용한다."""
+    return (
+        chart.configure_view(strokeWidth=0)
+        .configure_axis(
+            labelColor=_COLOR_AXIS_TEXT,
+            titleColor=_COLOR_AXIS_TEXT,
+            gridColor=_COLOR_GRID,
+            gridDash=[3, 3],
+            domainColor=_COLOR_GRID,
+            tickColor=_COLOR_GRID,
+        )
+        .configure_axisX(grid=False)
+        .configure_axisY(grid=True, gridColor=_COLOR_GRID, gridDash=[3, 3])
+        .configure_legend(
+            orient="top",
+            direction="horizontal",
+            titleColor=_COLOR_AXIS_TEXT,
+            labelColor=_COLOR_AXIS_TEXT,
+        )
+    )
 
 _ANOMALY_LABELS = {
     "정상": "급등락 없음(정상)",
@@ -787,96 +815,128 @@ def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
         return None
 
 
+def _band_label_layout(
+    lower: float, upper: float, alt_val: float, cons_val: float
+) -> tuple[float, float, dict[str, dict[str, object]]]:
+    """범위 막대의 X축 domain(6% 여백)과 두 점의 라벨 정렬(겹침, 잘림 방지)을 계산한다."""
+    lo = min(lower, alt_val, cons_val)
+    hi = max(upper, alt_val, cons_val)
+    span = max(hi - lo, max(abs(alt_val), abs(cons_val), 1.0) * 0.05)
+    pad = span * 0.06
+    domain_min = lo - pad
+    domain_max = hi + pad
+    domain_span = domain_max - domain_min
+
+    layout: dict[str, dict[str, object]] = {
+        "alt": {"align": "center", "dx": 0},
+        "cons": {"align": "center", "dx": 0},
+    }
+    if abs(alt_val - cons_val) < domain_span * 0.12:
+        if alt_val <= cons_val:
+            layout["alt"] = {"align": "right", "dx": -8}
+            layout["cons"] = {"align": "left", "dx": 8}
+        else:
+            layout["cons"] = {"align": "right", "dx": -8}
+            layout["alt"] = {"align": "left", "dx": 8}
+
+    for key, val in (("alt", alt_val), ("cons", cons_val)):
+        if (val - domain_min) < domain_span * 0.10:
+            layout[key] = {"align": "left", "dx": 0}
+        elif (domain_max - val) < domain_span * 0.10:
+            layout[key] = {"align": "right", "dx": 0}
+
+    return domain_min, domain_max, layout
+
+
 def _show_consensus_band(view: dict, result: dict) -> None:
-    """알트 예상 범위 막대 위에 알트 예상 매출과 증권가 예상 평균을 점으로 그린다."""
+    """이중 트랙 범위 막대 위에 알트 예상 매출과 증권가 예상 평균을 직접 라벨로 그린다 (범례 없음)."""
     forecast, consensus = result["forecast"], view["consensus"]
-    band = [{"from": forecast["lower_krw"] / 1e12, "to": forecast["upper_krw"] / 1e12, "row": "매출(조 원)"}]
-    alt_label = "알트 예상 매출"
-    consensus_label = f"증권가 예상 평균 ({consensus['consensus_date']})"
-    points = [
-        {"name": alt_label, "value": forecast["estimate_krw"] / 1e12, "row": "매출(조 원)"},
-        {"name": consensus_label, "value": consensus["consensus_revenue_krw"] / 1e12, "row": "매출(조 원)"},
-    ]
-    bar = alt.Chart(alt.Data(values=band)).mark_bar(height=26, opacity=0.22, color=_COLOR_ALT).encode(
-        x=alt.X("from:Q", title="매출 (조 원), 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
-        x2="to:Q",
-        y=alt.Y("row:N", title=None, axis=None),
+    lower = float(forecast["lower_krw"]) / 1e12
+    upper = float(forecast["upper_krw"]) / 1e12
+    alt_val = float(forecast["estimate_krw"]) / 1e12
+    cons_val = float(consensus["consensus_revenue_krw"]) / 1e12
+    domain_min, domain_max, layout = _band_label_layout(lower, upper, alt_val, cons_val)
+
+    st.markdown(f"**알트 예상 범위:** {_md_tilde(view['facts']['range'])}")
+
+    row_label = "매출"
+    x_scale = alt.Scale(domain=[domain_min, domain_max], nice=False)
+    x_axis = alt.Axis(labelColor=_COLOR_AXIS_TEXT, titleColor=_COLOR_AXIS_TEXT)
+    y_enc = alt.Y("row:N", title=None, axis=None)
+
+    rail = (
+        alt.Chart(alt.Data(values=[{"from": domain_min, "to": domain_max, "row": row_label}]))
+        .mark_bar(height=10, cornerRadius=5, color=_COLOR_GRID)
+        .encode(
+            x=alt.X("from:Q", title="매출 (조 원)", scale=x_scale, axis=x_axis),
+            x2="to:Q",
+            y=y_enc,
+        )
     )
-    dots = alt.Chart(alt.Data(values=points)).mark_point(size=180, filled=True).encode(
-        x="value:Q",
-        y=alt.Y("row:N", axis=None),
-        color=alt.Color(
-            "name:N",
-            title=None,
-            scale=alt.Scale(domain=[alt_label, consensus_label], range=[_COLOR_ALT, _COLOR_CONSENSUS]),
-        ),
-        shape=alt.Shape("name:N", title=None),
-        tooltip=[alt.Tooltip("name:N", title="구분"), alt.Tooltip("value:Q", title="매출(조 원)", format=",.1f")],
+    band_bar = (
+        alt.Chart(alt.Data(values=[{"from": lower, "to": upper, "row": row_label}]))
+        .mark_bar(height=16, cornerRadius=4, color=_COLOR_BAND)
+        .encode(x=alt.X("from:Q", scale=x_scale), x2="to:Q", y=y_enc)
     )
-    st.altair_chart((bar + dots).properties(height=90), width="stretch")
+    caps = (
+        alt.Chart(alt.Data(values=[{"x": lower, "row": row_label}, {"x": upper, "row": row_label}]))
+        .mark_tick(thickness=2.5, size=24, color=_COLOR_ALT)
+        .encode(x=alt.X("x:Q", scale=x_scale), y=y_enc)
+    )
+
+    layers = [rail, band_bar, caps]
+    point_specs = (
+        ("alt", alt_val, backend.KIND_ALT, _COLOR_ALT),
+        ("cons", cons_val, backend.KIND_CONSENSUS, _COLOR_CONSENSUS),
+    )
+    for key, val, label_name, hue in point_specs:
+        row = [{"value": val, "value_label": f"{val:.1f}조", "name": label_name, "row": row_label}]
+        point_chart = alt.Chart(alt.Data(values=row))
+        pos = layout[key]
+        layers.append(
+            point_chart.mark_circle(size=180, color=hue, stroke="white", strokeWidth=2).encode(
+                x=alt.X("value:Q", scale=x_scale),
+                y=y_enc,
+                tooltip=[
+                    alt.Tooltip("name:N", title="구분"),
+                    alt.Tooltip("value:Q", title="매출(조 원)", format=",.1f"),
+                ],
+            )
+        )
+        layers.append(
+            point_chart.mark_text(
+                dy=-18, dx=pos["dx"], align=pos["align"], fontSize=12, fontWeight="bold", color=hue
+            ).encode(x=alt.X("value:Q", scale=x_scale), y=y_enc, text="value_label:N")
+        )
+        layers.append(
+            point_chart.mark_text(
+                dy=20, dx=pos["dx"], align=pos["align"], fontSize=11, color=_COLOR_AXIS_TEXT
+            ).encode(x=alt.X("value:Q", scale=x_scale), y=y_enc, text="name:N")
+        )
+
+    chart = (
+        alt.layer(*layers)
+        .properties(height=105)
+        .configure_view(strokeWidth=0)
+        .configure_axis(
+            labelColor=_COLOR_AXIS_TEXT,
+            titleColor=_COLOR_AXIS_TEXT,
+            grid=False,
+            domainColor=_COLOR_GRID,
+            tickColor=_COLOR_GRID,
+        )
+    )
+    st.altair_chart(chart, width="stretch")
 
 
 _TIMELINE_KINDS = [backend.KIND_CONSENSUS, backend.KIND_ALT, backend.KIND_BROKER]
 _TIMELINE_COLORS = [_COLOR_CONSENSUS, _COLOR_ALT, _COLOR_BROKER]  # 그래프에 있는 종류만 범례에 넣는다
 
 
-def _shift_iso_date(iso_date: str, days: int) -> str:
-    """'YYYY-MM-DD' 날짜를 days일 이동한 문자열을 돌려준다."""
-    from datetime import date, timedelta  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
-
-    return (date.fromisoformat(iso_date) + timedelta(days=days)).isoformat()
-
-
 def _alt_datetime(iso_date: str) -> alt.DateTime:
     """'YYYY-MM-DD' 문자열을 Vega-Lite DateTime 객체(UTC)로 바꾼다."""
     year, month, day = (int(part) for part in iso_date.split("-"))
     return alt.DateTime(year=year, month=month, date=day, utc=True)
-
-
-def _timeline_display_bounds(timeline: object, window: dict) -> tuple[str, str, str, str]:
-    """실제 데이터(증권가 예상·증권사 리포트)가 있는 기간으로 X축 범위를 계산해 빈 오른쪽 여백을 줄인다.
-
-    Returns:
-        (표시 시작일, 표시 마지막 데이터일, X축 시작일, X축 끝일).
-    """
-    data_dates = [
-        str(when)
-        for kind, when in zip(timeline["kind"], timeline["date"])
-        if kind != backend.KIND_ALT and when
-    ]
-    start = window.get("start") or (min(data_dates) if data_dates else None)
-    last_data = max(data_dates) if data_dates else (window.get("last_data_date") or window.get("end"))
-    if not start or not last_data:
-        fallback = str(window.get("start") or window.get("end") or "")
-        return fallback, fallback, fallback, fallback
-    if last_data < start:
-        start = min(data_dates) if data_dates else last_data
-    x_start = _shift_iso_date(start, -1) if start == last_data else start
-    x_end = _shift_iso_date(last_data, 1)
-    return start, last_data, x_start, x_end
-
-
-def _major_broker_labels(timeline: object) -> list[dict]:
-    """추이 그래프의 증권사 점 중 최고·최저 매출 예상 2곳(1곳뿐이면 1곳)의 라벨 데이터를 뽑는다."""
-    brokers = [
-        {
-            "name": str(name),
-            "date": str(when),
-            "revenue_trillion": float(revenue),
-            "label": f"{name} ({float(revenue):.1f}조)",
-        }
-        for kind, name, when, revenue in zip(
-            timeline["kind"], timeline["name"], timeline["date"], timeline["revenue_trillion"]
-        )
-        if kind == backend.KIND_BROKER
-    ]
-    if not brokers:
-        return []
-    highest = max(brokers, key=lambda item: item["revenue_trillion"])
-    lowest = min(brokers, key=lambda item: item["revenue_trillion"])
-    if highest is lowest or (highest["name"] == lowest["name"] and highest["date"] == lowest["date"]):
-        return [highest]
-    return [highest, lowest]
 
 
 def _show_consensus_timeline(view: dict, result: dict) -> dict:
@@ -896,28 +956,33 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
         return window
 
     quarter_ko = backend.quarter_text(view["quarter"])
-    display_start, display_end, x_start, x_end = _timeline_display_bounds(timeline, window)
-    st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({display_start}\\~{display_end})**")
+    meta = backend.timeline_chart_meta(timeline, window)
+    st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({meta['start']}\\~{meta['end']})**")
 
-    has_brokers = bool((timeline["kind"] == backend.KIND_BROKER).any())
-    hover_only = True
+    has_brokers = meta["broker_count"] > 0
+    show_labels = False
     if has_brokers:
-        hover_only = st.checkbox(
-            "증권사 이름 마우스 올려서 확인 (기본)",
-            value=True,
-            key="consensus_hover_only",
-            help="- 기본 상태: 겹침을 막기 위해 증권사 점에 마우스를 올리면 이름과 매출 예상 표시\n"
-            "- 해제 시: 최고, 최저 주요 증권사 2곳의 이름을 그래프에 함께 표시",
+        show_labels = st.checkbox(
+            "주요 증권사 이름 표시",
+            value=False,
+            key="consensus_show_labels",
+            help="- 끄면(기본): 증권사 점에 마우스를 올려 이름과 매출 예상 확인\n"
+            "- 켜면: 매출 예상이 가장 높은 곳과 낮은 곳 2곳의 이름을 그래프에 표시",
         )
 
-    shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if (timeline["kind"] == kind).any()]
+    present_kinds = set(timeline["kind"])
+    shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if kind in present_kinds]
     color = alt.Color(
         "kind:N",
         title=None,
         scale=alt.Scale(domain=[kind for kind, _ in shown], range=[hue for _, hue in shown]),
     )
-    x_scale = alt.Scale(domain=[_alt_datetime(x_start), _alt_datetime(x_end)]) if x_start and x_end else alt.Undefined
-    x_enc = alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d"), scale=x_scale)
+    x_scale = (
+        alt.Scale(domain=[_alt_datetime(meta["x_start"]), _alt_datetime(meta["x_end"])])
+        if meta["x_start"] and meta["x_end"]
+        else alt.Undefined
+    )
+    x_enc = alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d", tickCount=6), scale=x_scale)
     y_enc = alt.Y("revenue_trillion:Q", title="분기 매출 (조 원)", scale=alt.Scale(zero=False))
 
     base = alt.Chart(timeline).encode(
@@ -941,25 +1006,23 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
             size=120, opacity=0.9, stroke="white", strokeWidth=1, clip=True
         ),
     ]
-    if has_brokers and not hover_only:
-        major_brokers = _major_broker_labels(timeline)
-        if major_brokers:
-            layers.append(
-                alt.Chart(alt.Data(values=major_brokers))
-                .mark_text(dx=9, align="left", fontSize=11, fontWeight="bold", clip=True)
-                .encode(x=x_enc, y=y_enc, text="label:N", color=alt.value("#374151"))
-            )
+    if has_brokers and show_labels and meta["major_brokers"]:
+        layers.append(
+            alt.Chart(alt.Data(values=meta["major_brokers"]))
+            .mark_text(dx=9, align="left", fontSize=11, fontWeight="bold", clip=True)
+            .encode(x=x_enc, y=y_enc, text="label:N", color=alt.value(_COLOR_AXIS_TEXT))
+        )
 
-    st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
+    st.altair_chart(_style_chart(alt.layer(*layers).properties(height=300)), width="stretch")
     last_date = window["last_data_date"] or "-"
     lines = [f"- 증권가 예상 자료는 {last_date}까지 반영 (빈 오른쪽 구간 축소 표시)"]
     alt_name = "실적 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
     lines.append(f"- 알트 예상 매출: {alt_name}을 기간 전체 가로 점선으로 표시")
     if reports_view is not None and reports_view["summary"]["status"] == "ok":
-        shown_count = int((timeline["kind"] == backend.KIND_BROKER).sum())
+        shown_count = meta["broker_count"]
         hidden = reports_view["summary"]["count"] - shown_count
         lines.append(
-            f"- 개별 증권사 점: ② 증권사 리포트 종합의 최신 예상 {shown_count}건 (마우스 호버 시 상세 확인"
+            f"- 개별 증권사 점: ② 탭의 최신 예상 {shown_count}건 (마우스를 올리면 상세 확인"
             + (f", 이전 발간 {hidden}건은 ② 표에서 확인" if hidden else "")
             + ")"
         )
@@ -1027,18 +1090,21 @@ def _show_quarter_track(result: dict) -> None:
 
     long = backend.track_chart_long(track)
     labels = list(backend.TRACK_SERIES_LABELS.values())
-    color = alt.Color(
+    color_scale = alt.Scale(domain=labels, range=[_COLOR_ACTUAL, _COLOR_ALT, _COLOR_CONSENSUS])
+    line_color = alt.Color(
         "series:N",
         title=None,
-        scale=alt.Scale(domain=labels, range=[_COLOR_ACTUAL, _COLOR_ALT, _COLOR_CONSENSUS]),
+        scale=color_scale,
+        legend=alt.Legend(symbolType="stroke", symbolStrokeWidth=3, symbolOpacity=1),
     )
+    point_color = alt.Color("series:N", title=None, scale=color_scale, legend=None)
     tooltip = [
         alt.Tooltip("quarter:O", title="분기"),
         alt.Tooltip("series:N", title="구분"),
         alt.Tooltip("stage_label:N", title="기준"),
         alt.Tooltip("trillion:Q", title="매출(조 원)", format=",.2f"),
     ]
-    x = alt.X("quarter:O", title="분기")
+    x = alt.X("quarter:O", title="분기", axis=alt.Axis(labelAngle=0))
     y = alt.Y("trillion:Q", title="매출 (조 원)", scale=alt.Scale(zero=False))
     filtered = alt.Chart(long).transform_filter(
         alt.FieldOneOfPredicate(field="quarter", oneOf=visible_quarters)
@@ -1050,26 +1116,26 @@ def _show_quarter_track(result: dict) -> None:
     cons_only = alt.datum.series == labels[2]
 
     layers = [
-        past.transform_filter(alt_only).mark_rule(opacity=0.2, strokeWidth=7).encode(
-            x=x, y="lower:Q", y2="upper:Q", color=color
+        past.transform_filter(alt_only).mark_rule(opacity=0.2, strokeWidth=7, color=_COLOR_ALT).encode(
+            x=x, y="lower:Q", y2="upper:Q"
         ),
-        current.transform_filter(alt_only).mark_rule(opacity=0.35, strokeWidth=2.5, strokeDash=[4, 3]).encode(
-            x=x, y="lower:Q", y2="upper:Q", color=color
-        ),
+        current.transform_filter(alt_only).mark_rule(
+            opacity=0.35, strokeWidth=2.5, strokeDash=[4, 3], color=_COLOR_ALT
+        ).encode(x=x, y="lower:Q", y2="upper:Q"),
         past.transform_filter(actual_only).mark_line(
             strokeWidth=2.6, point=alt.OverlayMarkDef(filled=True, size=55)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         past.transform_filter(alt_only).mark_line(
             strokeWidth=2.2, strokeDash=[6, 4], point=alt.OverlayMarkDef(filled=True, size=50)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         past.transform_filter(cons_only).mark_line(
             strokeWidth=1.8, point=alt.OverlayMarkDef(filled=True, shape="square", size=55)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         current.mark_point(shape="diamond", filled=False, size=150, strokeWidth=2).encode(
-            x=x, y=y, color=color, tooltip=tooltip
+            x=x, y=y, color=point_color, tooltip=tooltip
         ),
     ]
-    st.altair_chart(alt.layer(*layers).properties(height=320).interactive(), width="stretch")
+    st.altair_chart(_style_chart(alt.layer(*layers).properties(height=320)), width="stretch")
 
     track_table = backend.track_display_table(track)
     st.dataframe(
@@ -1251,7 +1317,7 @@ def _show_reports_chart(table: object) -> None:
         )
         .properties(height=36 * len(table) + 40)
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(_style_chart(chart), width="stretch")
 
 # =============================================================================
 # C. 수출 현황 (담당: 신해성)
@@ -1373,12 +1439,15 @@ def render_exports(upload: dict) -> None:
         .transform_filter(alt.FieldOneOfPredicate(field="region", oneOf=regions))
         .mark_line(point=True, strokeWidth=2.2)
         .encode(
-            x=alt.X("ym:O", title="월"),
+            x=alt.X("ym:O", title="월", axis=alt.Axis(labelAngle=-45)),
             y=alt.Y("export_100m_usd:Q", title="수출 (억 달러)", axis=alt.Axis(format=",.1f")),
             color=alt.Color(
                 "region:N",
                 title="지역",
-                scale=alt.Scale(range=[_COLOR_ALT, _COLOR_CONSENSUS, _COLOR_ACTUAL, _COLOR_BROKER]),
+                scale=alt.Scale(
+                    domain=["이천시", "청주시"],
+                    range=[_COLOR_REGION_ICHEON, _COLOR_REGION_CHEONGJU],
+                ),
             ),
             tooltip=[
                 alt.Tooltip("ym:O", title="월"),
@@ -1388,7 +1457,7 @@ def render_exports(upload: dict) -> None:
         )
         .properties(height=380)
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(_style_chart(chart), width="stretch")
 
 # =============================================================================
 # D. 상세 데이터 표 (담당: 이다현)

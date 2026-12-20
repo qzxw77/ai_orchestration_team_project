@@ -14,7 +14,7 @@
     exports_chart_table, list_target_quarters, default_target_quarter, quarter_reflected_months_text
     quarter_text, quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
     run_consensus, quarter_track_table, track_summary, consensus_window, consensus_window_history,
-    consensus_timeline_table, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
+    consensus_timeline_table, timeline_chart_meta, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
     run_reports, reports_checks, export_conversion, export_text, reports_display_table, revenue_comparison_table,
     reports_highlights, check_reports (리포트 종합: 팀이 정리해 올린 data/reports.csv 읽기만 함)
 계산과 CSV는 원, 달러 단위 숫자 그대로 두고, 단위 변환과 자릿수 표시는 표시용 표와 출력에서만 한다.
@@ -1054,6 +1054,92 @@ def consensus_timeline_table(
             rows.append({"kind": KIND_ALT, "name": name, "date": when, "revenue_trillion": float(estimate)})
     table = pd.DataFrame(rows, columns=columns)
     return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
+
+
+def _safe_shift_date(iso_date: str, days: int) -> str:
+    """'YYYY-MM-DD' 날짜를 days일 이동한다. 형식이 틀리면 원래 문자열을 돌려준다."""
+    try:
+        return _shift_date(iso_date, days)
+    except ValueError:
+        return iso_date
+
+
+def timeline_chart_meta(timeline: pd.DataFrame, window: dict) -> dict:
+    """추이 그래프를 그리는 데 필요한 기간, X축 범위, 증권사 수, 주요 증권사 라벨을 계산한다.
+
+    app.py가 DataFrame을 직접 다루지 않고 이 함수 결과를 그대로 그릴 수 있게 한다.
+
+    Returns:
+        dict 6키:
+            start, end (str): 제목에 쓰는 실제 자료 기간 (알트 가로선 제외).
+            x_start, x_end (str): X축 범위 (자료 마지막 날 + 1일, 하루뿐이면 시작 하루 전부터).
+            broker_count (int): 기간 안 증권사 점 수.
+            major_brokers (list[dict]): 매출 예상 최고, 최저 증권사
+                (name, date, revenue_trillion, label; 1곳뿐이면 1개).
+        0행 표이면 window의 start, end로 채우고 broker_count 0, major_brokers [].
+        window에도 날짜가 없으면 네 날짜 키 모두 "". 예외 없음.
+    """
+    win = window if isinstance(window, dict) else {}
+    has_table = (
+        isinstance(timeline, pd.DataFrame)
+        and len(timeline) > 0
+        and {"kind", "name", "date", "revenue_trillion"} <= set(timeline.columns)
+    )
+
+    data_dates: list[str] = []
+    brokers: list[dict] = []
+    if has_table:
+        for kind, name, when, revenue in zip(
+            timeline["kind"], timeline["name"], timeline["date"], timeline["revenue_trillion"]
+        ):
+            date_str = str(when).strip() if when is not None and not pd.isna(when) else ""
+            if kind != KIND_ALT and date_str:
+                data_dates.append(date_str)
+            if kind == KIND_BROKER:
+                rev = _finite_float(revenue)
+                if rev is not None and date_str:
+                    broker_name = str(name)
+                    brokers.append({
+                        "name": broker_name,
+                        "date": date_str,
+                        "revenue_trillion": rev,
+                        "label": f"{broker_name} ({rev:.1f}조)",
+                    })
+
+    raw_start = win.get("start") or (min(data_dates) if data_dates else None)
+    raw_end = (
+        max(data_dates)
+        if data_dates
+        else (win.get("end") if not has_table else (win.get("last_data_date") or win.get("end")))
+    )
+    if not raw_start or not raw_end:
+        fallback = str(win.get("start") or win.get("end") or "")
+        start = end = x_start = x_end = fallback
+    else:
+        start = str(raw_start)
+        end = str(raw_end)
+        if end < start:
+            start = min(data_dates) if data_dates else end
+        x_start = _safe_shift_date(start, -1) if start == end else start
+        x_end = _safe_shift_date(end, 1)
+
+    major_brokers: list[dict] = []
+    if brokers:
+        highest = max(brokers, key=lambda item: item["revenue_trillion"])
+        lowest = min(brokers, key=lambda item: item["revenue_trillion"])
+        if highest is lowest or (highest["name"] == lowest["name"] and highest["date"] == lowest["date"]):
+            major_brokers = [highest]
+        else:
+            major_brokers = [highest, lowest]
+
+    return {
+        "start": start,
+        "end": end,
+        "x_start": x_start,
+        "x_end": x_end,
+        "broker_count": len(brokers),
+        "major_brokers": major_brokers,
+    }
 
 
 TIMEPOINT_ORDER = {"t1": 1, "t2": 2, "t3": 3}
