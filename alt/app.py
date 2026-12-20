@@ -33,46 +33,45 @@ import backend  # noqa: E402
 
 st.set_page_config(page_title="알트(ALT) 기업 매출 분석", layout="wide")
 st.title("알트(ALT): 기업 매출 분석 종합 서비스")
-st.caption("첫 사례: SK하이닉스 · 생산 거점의 수출 통계로 실적 발표 전에 분기 매출을 예상하고, 증권가 예상과 한 화면에서 비교")
 st.caption(backend.DISCLAIMER)
 
-with st.sidebar:
-    st.markdown("**분석 대상 기업**")
-    st.markdown(
-        "- SK하이닉스 (첫 사례)\n"
-        "- 생산 거점: 이천시, 청주시\n"
-        "- 수출 품목: 메모리 반도체(품목 번호 HS 854232)"
-    )
-    st.caption("다른 기업 확장 가능: 공장 지역·수출 품목·과거 매출 3가지 필요 (현재 검증: SK하이닉스)")
-    st.divider()
-    st.markdown("**자료 출처**")
-    st.caption(
-        "- 증권가 예상 평균: 금융정보업체 FnGuide 집계\n"
-        "- 증권사 리포트: 알트 팀이 AI로 요약 후 원문 대조 확인"
-    )
-    st.divider()
-
 
 # =============================================================================
-# 화면 표시용 용어·문구 도우미 (backend 계약을 바꾸지 않고 표시 문자열만 순화)
+# 화면 표시 도우미 (차트 색과 공통 스타일, 짧은 상태 이름, 사이드바 정보). 화면 용어 자체는 backend 표시 상수와 표가 만든다
 # =============================================================================
 _COLOR_ALT = "#2563EB"
+_COLOR_BAND = "#93C5FD"
 _COLOR_CONSENSUS = "#D97706"
 _COLOR_ACTUAL = "#1F2937"
 _COLOR_BROKER = "#94A3B8"
+_COLOR_REGION_ICHEON = "#0F766E"
+_COLOR_REGION_CHEONGJU = "#7C3AED"
+_COLOR_GRID = "#E5E7EB"
+_COLOR_AXIS_TEXT = "#374151"
 
-_VERDICT_LABELS = {
-    "상회 전망": "예상보다 높음",
-    "부합": "예상 수준",
-    "하회 전망": "예상보다 낮음",
-    "비교 불가": "비교 불가",
-}
-_VERDICT_BADGE_LABELS = {
-    "상회 전망": "예상보다 높음 (상회)",
-    "부합": "예상 수준 (부합)",
-    "하회 전망": "예상보다 낮음 (하회)",
-    "비교 불가": "비교 불가",
-}
+
+def _style_chart(chart: alt.TopLevelMixin) -> alt.TopLevelMixin:
+    """차트 공통 스타일(외곽 테두리 제거, 점선 가로 그리드, 상단 가로 범례, 축 글자색)을 최상위 차트에 적용한다."""
+    return (
+        chart.configure_view(strokeWidth=0)
+        .configure_axis(
+            labelColor=_COLOR_AXIS_TEXT,
+            titleColor=_COLOR_AXIS_TEXT,
+            gridColor=_COLOR_GRID,
+            gridDash=[3, 3],
+            domainColor=_COLOR_GRID,
+            tickColor=_COLOR_GRID,
+        )
+        .configure_axisX(grid=False)
+        .configure_axisY(grid=True, gridColor=_COLOR_GRID, gridDash=[3, 3])
+        .configure_legend(
+            orient="top",
+            direction="horizontal",
+            titleColor=_COLOR_AXIS_TEXT,
+            labelColor=_COLOR_AXIS_TEXT,
+        )
+    )
+
 _ANOMALY_LABELS = {
     "정상": "급등락 없음(정상)",
     "급증": "평소보다 급증",
@@ -86,38 +85,19 @@ _CONSISTENCY_LABELS = {
 }
 _GLOSSARY_ITEMS = (
     ("증권가 예상 평균 (컨센서스)", "여러 증권사 애널리스트가 내놓은 이번 분기 매출 예상치의 평균"),
-    ("알트 예상 매출", "이천·청주 메모리 반도체 수출 통계와 환율로 계산한 분기 매출 예상치"),
+    ("알트 예상 매출", "이천, 청주 메모리 반도체 수출 통계와 환율로 계산한 분기 매출 예상치"),
     ("예상 범위", "과거 같은 방식으로 계산했을 때 실제 매출 오차의 60%가 들어온 구간"),
-    ("수출 대비 매출 배수", "원화로 바꾼 수출액 1원어치가 기업 매출 몇 원으로 이어지는지 보여주는 배수"),
-    ("필요한 수출액 (함의 수출)", "증권가나 리포트가 예상한 매출이 나오려면 이천·청주에서 나와야 할 분기 수출 규모"),
-    ("회사 전망 (가이던스)", "회사가 지난 분기 실적 발표회(컨퍼런스콜)에서 밝힌 다음 분기 출하·가격 전망"),
-    ("깜짝 실적 여부 (서프라이즈)", "실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높거나(상회) 낮았던(하회) 경우"),
-    ("평균 오차율 (MAPE)", "과거 예상치가 실제 매출과 평균 몇 % 빗나갔는지 나타내는 지표"),
+    ("수출 대비 매출 배수", "원화로 바꾼 수출액 1원어치가 기업 매출 몇 원으로 이어지는지 보여 주는 배수"),
+    ("필요한 수출액", "증권가나 리포트가 예상한 매출이 나오려면 이천, 청주에서 나와야 할 분기 수출 규모"),
+    ("회사 전망 (가이던스)", "회사가 지난 분기 실적 발표회(컨퍼런스콜)에서 밝힌 다음 분기 출하와 가격 전망"),
     ("단순 기준", "매 분기 무조건 '예상 수준'이라고만 답했을 때 맞힌 횟수 (알트 성적 비교 기준)"),
 )
 
 
-def _format_quarter_ko(quarter: object) -> str:
-    """'2026Q4' 형식의 분기 문자열을 '2026년 4분기'로 바꾼다. 형식이 다르면 그대로 돌려준다."""
-    text = str(quarter) if quarter is not None else "-"
-    if len(text) == 6 and text[:4].isdigit() and text[4] == "Q" and text[5] in "1234":
-        return f"{text[:4]}년 {text[5]}분기"
-    return text
-
-
-def _format_quarter_range_ko(text: str) -> str:
-    """'2023Q1~2026Q2' 같은 분기 구간 문자열을 '2023년 1분기~2026년 2분기'로 바꾼다."""
-    if "~" in text:
-        start, _, end = text.partition("~")
-        return f"{_format_quarter_ko(start.strip())}~{_format_quarter_ko(end.strip())}"
-    return _format_quarter_ko(text)
-
-
-def _format_verdict_ko(verdict: object, with_tag: bool = False) -> str:
+def _format_verdict_ko(verdict: object) -> str:
     """판정 문구를 초보자 친화 표현으로 바꾼다."""
     text = str(verdict) if verdict is not None else "비교 불가"
-    mapping = _VERDICT_BADGE_LABELS if with_tag else _VERDICT_LABELS
-    return mapping.get(text, text)
+    return backend.VERDICT_LABELS.get(text, text)
 
 
 def _format_anomaly_ko(anomaly: object) -> str:
@@ -132,22 +112,44 @@ def _format_consistency_ko(status: object) -> str:
     return _CONSISTENCY_LABELS.get(text, text)
 
 
-def _format_pct_text(text: object) -> str:
-    """기준값 대비 비율에 잘못 쓰인 '%p' 표기를 '%'로 교정한다."""
-    return str(text).replace("%p", "%")
+def _render_sidebar_info() -> None:
+    """사이드바 공통 정보(용어 사전, 분석 대상 및 활용 데이터, 자료 출처)를 한 번만 그린다.
 
-
-def _filter_column_config(table: object, config: dict) -> dict:
-    """표에 실제로 존재하는 열에 대한 column_config만 남긴다."""
-    columns = set(getattr(table, "columns", ()))
-    return {column: setting for column, setting in config.items() if column in columns}
-
-
-def _render_sidebar_glossary() -> None:
-    """사이드바 최하단에 접이식 용어 사전을 한 번만 그린다."""
+    데이터 로드 전 시작 화면에서는 '현재 자료' 줄을 생략하고, 데이터 로드 뒤에는
+    render_forecast() 다음에서 호출해 대상 분기 선택 아래에 그린다.
+    """
+    upload = st.session_state.get("upload_result")
     with st.sidebar:
         with st.expander("어려운 용어 쉽게 보기"):
             st.markdown("\n".join(f"- **{term}**: {desc}" for term, desc in _GLOSSARY_ITEMS))
+        st.divider()
+        st.markdown("**분석 대상 및 활용 데이터**")
+        info_lines = [
+            "- 기업: SK하이닉스",
+            "- 생산 거점: 이천시, 청주시 메모리 반도체(HS 854232)",
+            "- 활용 데이터: 관세청 수출, 한국은행 환율, 증권가 예상 평균, 증권사 리포트",
+        ]
+        if upload is not None:
+            display_name = st.session_state.get("upload_display_name") or str(upload["key"][0])
+            source_label = (
+                f"{_md_plain(display_name)} (예시 데이터)"
+                if st.session_state.get("upload_is_sample")
+                else _md_plain(display_name)
+            )
+            info_lines.append(f"- 현재 자료: {source_label}")
+        st.markdown("\n".join(info_lines))
+        st.divider()
+        st.markdown("**자료 출처**")
+        st.caption(
+            "- 증권가 예상 평균: 금융정보업체 FnGuide 집계\n"
+            "- 증권사 리포트: 알트 팀이 AI로 요약 후 원문 대조 확인"
+        )
+
+
+def _stop_with_sidebar() -> None:
+    """시작 화면에서 멈추기 전에 사이드바 정보를 먼저 그린 뒤 실행을 중단한다."""
+    _render_sidebar_info()
+    st.stop()
 
 
 # =============================================================================
@@ -187,7 +189,7 @@ def _load_sample_csv() -> tuple[str, ValueError] | None:
         return (sample_label, ValueError(f"예시 파일 없음: {sample_label} 경로 확인 필요"))
     sample_key = (sample_label, os.path.getsize(_SAMPLE_CSV_PATH))
     try:
-        _import_source(_SAMPLE_CSV_PATH, sample_key, sample_label, is_sample=True)
+        _import_source(_SAMPLE_CSV_PATH, sample_key, _SAMPLE_CSV_NAME, is_sample=True)
     except ValueError as exc:
         return (sample_label, exc)
     return None
@@ -217,15 +219,15 @@ def load_upload() -> dict:
             key (tuple): (파일 이름, 파일 크기). 같은 파일인지 알아보는 값
             raw (DataFrame): backend.read_uploaded_csv 결과. 올린 원본 그대로(모든 값 문자열)
             imported (dict): backend.import_exports 결과. exports(DataFrame), raw_rows, clean_rows, added, updated(int)
-        업로드 전이거나 처리할 수 없는 파일이면 반환하지 않고 st.stop()으로 멈춘다.
+        업로드 전이거나 처리할 수 없는 파일이면 반환하지 않고 _stop_with_sidebar()로 멈춘다.
 
     구현 메모:
         - session_state의 upload_key, upload_result에 마지막으로 처리한 파일의 key와 결과를 둔다.
           위젯을 움직이면 스크립트 전체가 다시 실행되는데, 그때마다 같은 CSV를 다시 정제하고
           data/exports.csv에 다시 저장하지 않기 위해서다. 새 파일(key가 다름)일 때만 정제, 저장한다.
-        - '예시 데이터로 바로 분석하기' 버튼은 samples/exports_normal.csv를 기존 read_uploaded_csv -> import_exports
-          파이프라인으로 그대로 통과시킨다.
-        - 데이터가 로드된 뒤에는 CSV 업로더를 사이드바 접이식 영역으로 옮겨 메인 화면 공간을 확보한다.
+        - '예시 데이터로 바로 분석하기' 버튼(시작 화면 전용)은 upload_sample_requested 콜백으로 다음 실행
+          시작점에서 samples/exports_normal.csv를 기존 read_uploaded_csv -> import_exports 파이프라인으로 읽는다.
+        - 데이터가 로드된 뒤의 CSV 교체와 예시 데이터 전환은 ⑤ 데이터 업로드 탭(render_upload_tab)에서 처리한다.
         - 처리할 수 없는 파일은 backend가 ValueError로 알린다. 원인과 고치는 방법을 보여 주고 멈춘다.
           그 밖의 예외는 코드 실수일 수 있어 잡지 않는다.
     """
@@ -238,23 +240,19 @@ def load_upload() -> dict:
         st.session_state.upload_is_sample = False
     if "upload_sample_requested" not in st.session_state:
         st.session_state.upload_sample_requested = False
-    if "upload_last_sidebar_key" not in st.session_state:
-        st.session_state.upload_last_sidebar_key = None
+    if "upload_last_tab_key" not in st.session_state:
+        st.session_state.upload_last_tab_key = None
 
     pending_error: tuple[str, ValueError] | None = None
     sample_handled = False
 
-    # 1) 예시 데이터 버튼 클릭 처리 (첫 화면·사이드바 버튼 공통, on_click 콜백으로 플래그 설정)
+    # 1) 시작 화면 예시 데이터 버튼 클릭 처리 (on_click 콜백으로 플래그 설정)
     if st.session_state.upload_sample_requested:
         st.session_state.upload_sample_requested = False
         sample_handled = True
         pending_error = _load_sample_csv()
-        # 사이드바 업로더에 이전 파일이 남아 있어도 예시 데이터 선택이 덮어쓰이지 않게 현재 사이드바 파일 key를 기록한다
-        existing_sidebar = st.session_state.get("upload_file_sidebar")
-        if existing_sidebar is not None:
-            st.session_state.upload_last_sidebar_key = (existing_sidebar.name, existing_sidebar.size)
 
-    # 2) 첫 화면 업로더에 방금 파일이 올라온 경우, 렌더링 전에 선처리해 즉시 사이드바 교체 모드로 전환한다
+    # 2) 시작 화면 업로더에 방금 파일이 올라온 경우, 렌더링 전에 선처리해 즉시 분석 화면으로 전환한다
     if st.session_state.upload_result is None and pending_error is None:
         pending_main = st.session_state.get("upload_file")
         if pending_main is not None:
@@ -264,49 +262,7 @@ def load_upload() -> dict:
             except ValueError as exc:
                 pending_error = (pending_main.name, exc)
 
-    # 3) 사이드바: 예시 데이터 버튼(항상 노출) + 데이터 로드 후 CSV 교체 업로더(접이식)
-    sidebar_uploaded = None
-    with st.sidebar:
-        st.markdown("**분석 데이터**")
-        sidebar_sample_clicked = st.button(
-            "예시 데이터로 바로 분석하기",
-            key="upload_sample_sidebar",
-            on_click=_request_sample_load,
-            width="stretch",
-            help=f"- 저장소에 포함된 예시 파일(samples/{_SAMPLE_CSV_NAME})로 즉시 분석 실행",
-        )
-        if sidebar_sample_clicked and not sample_handled:
-            sample_handled = True
-            pending_error = _load_sample_csv()
-        if st.session_state.upload_result is not None:
-            with st.expander("직접 준비한 CSV 파일로 교체하기 (최대 5MB)"):
-                sidebar_uploaded = st.file_uploader(
-                    "시군구별 수출 CSV 업로드",
-                    type="csv",
-                    key="upload_file_sidebar",
-                    help=_UPLOAD_FILE_HELP,
-                )
-        st.divider()
-
-    # 사이드바 접이식 영역에서 새 파일로 교체한 경우 처리
-    if sidebar_uploaded is None:
-        st.session_state.upload_last_sidebar_key = None
-    elif pending_error is None:
-        sidebar_key = (sidebar_uploaded.name, sidebar_uploaded.size)
-        if sidebar_key != st.session_state.upload_last_sidebar_key and sidebar_key != st.session_state.upload_key:
-            try:
-                _import_source(sidebar_uploaded, sidebar_key, sidebar_uploaded.name, is_sample=False)
-            except ValueError as exc:
-                pending_error = (sidebar_uploaded.name, exc)
-            else:
-                st.session_state.upload_last_sidebar_key = sidebar_key
-
-    if pending_error is not None and st.session_state.upload_result is not None:
-        _render_sidebar_glossary()
-        _show_upload_error(*pending_error)
-        st.stop()
-
-    # 4) 데이터 로드 전 첫 화면: 예시 데이터 버튼 + CSV 업로더 + 접이식 형식 안내
+    # 3) 데이터 로드 전 첫 화면: 예시 데이터 버튼 + CSV 업로더 + 접이식 형식 안내
     if st.session_state.upload_result is None:
         with st.container(border=True):
             st.subheader("분석 시작하기")
@@ -334,22 +290,19 @@ def load_upload() -> dict:
             pending_error = _load_sample_csv()
 
         if pending_error is not None:
-            _render_sidebar_glossary()
             _show_upload_error(*pending_error)
-            st.stop()
+            _stop_with_sidebar()
 
         if st.session_state.upload_result is None:
             if uploaded is None:
-                _render_sidebar_glossary()
-                st.stop()
+                _stop_with_sidebar()
             # 테스트 환경 등에서 st.file_uploader가 반환값만 직접 돌려준 경우 처리
             upload_key = (uploaded.name, uploaded.size)
             try:
                 _import_source(uploaded, upload_key, uploaded.name, is_sample=False)
             except ValueError as exc:
-                _render_sidebar_glossary()
                 _show_upload_error(uploaded.name, exc)
-                st.stop()
+                _stop_with_sidebar()
 
     upload = st.session_state.upload_result
     imported = upload["imported"]
@@ -364,22 +317,73 @@ def load_upload() -> dict:
             f"**{_md_plain(display_name)}: 새로 반영된 자료 없음**\n\n"
             "- 원인: 이천시, 청주시 메모리 반도체 수출 행 없음\n" + stored_note
         )
-    else:
-        source_label = (
-            f"예시 데이터 ({_md_plain(display_name)})"
-            if st.session_state.upload_is_sample
-            else _md_plain(display_name)
-        )
-        st.caption(
-            f"현재 자료: {source_label} · 전체 {imported['raw_rows']:,}행 중 분석에 쓴 행 {imported['clean_rows']:,}행 "
-            "· CSV 교체는 사이드바에서 가능"
-        )
     return upload
 
 
+def render_upload_tab(upload: dict) -> None:
+    """⑤ 데이터 업로드 탭: 현재 자료 상태를 보여 주고 새 CSV 또는 예시 데이터로 교체한다.
+
+    버튼과 업로더는 탭 안에서 바로 처리한다. 성공하면 session_state와 upload_last_tab_key를 갱신하고
+    st.rerun()으로 상단 요약과 ①~④ 탭을 새 자료로 다시 그린다.
+    교체 실패(ValueError)는 파일을 저장하지 않고 기존 upload_result를 유지한 채 탭 내부에만 오류를 보여 준다.
+    실패한 파일은 upload_last_tab_key에 기록하지 않아 업로더에 남아 있는 동안 같은 오류를 다시 보여 준다.
+    """
+    if "upload_last_tab_key" not in st.session_state:
+        st.session_state.upload_last_tab_key = None
+
+    st.markdown("#### 분석할 수출 자료 바꾸기")
+    imported = upload["imported"]
+    display_name = st.session_state.upload_display_name or str(upload["key"][0])
+    source_label = (
+        f"{_md_plain(display_name)} (예시 데이터)"
+        if st.session_state.upload_is_sample
+        else _md_plain(display_name)
+    )
+    st.markdown(
+        f"- 현재 자료: {source_label}\n"
+        f"- 전체 {imported['raw_rows']:,}행 중 분석에 쓴 행 {imported['clean_rows']:,}행"
+    )
+    sample_clicked = st.button(
+        "예시 데이터로 바로 분석하기",
+        key="upload_sample_tab",
+        help=f"- 저장소 예시 파일(samples/{_SAMPLE_CSV_NAME})을 불러와 바로 분석 실행",
+    )
+    tab_uploaded = st.file_uploader(
+        "직접 준비한 시군구별 수출 CSV 업로드 (최대 5MB)",
+        type="csv",
+        key="upload_file_tab",
+        help=_UPLOAD_FILE_HELP,
+    )
+
+    if tab_uploaded is None:
+        st.session_state.upload_last_tab_key = None
+
+    if sample_clicked:
+        sample_error = _load_sample_csv()
+        if sample_error is not None:
+            _show_upload_error(*sample_error)
+        else:
+            st.session_state.upload_last_tab_key = (
+                (tab_uploaded.name, tab_uploaded.size) if tab_uploaded is not None else None
+            )
+            st.rerun()
+    elif tab_uploaded is not None:
+        tab_key = (tab_uploaded.name, tab_uploaded.size)
+        if tab_key != st.session_state.upload_last_tab_key and tab_key != st.session_state.upload_key:
+            try:
+                _import_source(tab_uploaded, tab_key, tab_uploaded.name, is_sample=False)
+            except ValueError as exc:
+                _show_upload_error(tab_uploaded.name, exc)
+            else:
+                st.session_state.upload_last_tab_key = tab_key
+                st.rerun()
+
+    _render_upload_format_guide()
+
+
 _UPLOAD_ERROR_HINTS = {
-    "필수 열 누락": "첫 줄 열 이름에 월(priodTitle 또는 기간·년월), 지역(sggNm 또는 시군구·지역), "
-    "수출금액(expUsdAmt 또는 수출금액) 3개 모두 있는지 확인",
+    "필수 열 누락": "첫 줄 열 이름에 월(priodTitle, 기간 또는 년월), 지역(sggNm, 시군구 또는 지역), "
+    "수출금액(expUsdAmt 또는 수출금액) 3개가 모두 있는지 확인",
     "월 형식 오류": "월 값은 연도 4자리 + 월 (예: 2026.08, 2026-08, 202608)",
     "지역 형식 오류": "지역 열에 '경기도 이천시', '충청북도 청주시' 행이 있는지 확인",
     "빈 파일": "내용 없는 파일 → 내려받기가 끝난 파일인지 확인",
@@ -387,12 +391,6 @@ _UPLOAD_ERROR_HINTS = {
     "CSV 형식 오류": "쉼표로 구분된 CSV인지 확인 (.xlsx 확장자만 바꾼 파일은 읽을 수 없음)",
     "용량 초과": "상한 5MB, 10만 행 → 필요한 기간(예: 최근 2년)과 지역(이천시, 청주시)만 남겨 다시 저장",
     "예시 파일 없음": "저장소의 alt/samples/exports_normal.csv 파일 존재 여부 확인",
-}
-
-_MISSING_COLUMN_LABELS = {
-    "ym": "월 열(priodTitle 또는 기간·년월)",
-    "region": "지역 열(sggNm 또는 시군구·지역)",
-    "export_usd": "수출금액 열(expUsdAmt 또는 수출금액)",
 }
 
 
@@ -409,63 +407,18 @@ def _md_plain(text: object) -> str:
     return str(text).translate(_MD_PLAIN_TABLE)
 
 
-def _is_mb_text(text: str) -> bool:
-    """'5.5MB', '5MB'처럼 숫자 + MB 형태인지 확인한다."""
-    if not text.endswith("MB"):
-        return False
-    number = text[:-2]
-    if not number or number.count(".") > 1:
-        return False
-    return number.replace(".", "", 1).isascii() and number.replace(".", "", 1).isdigit()
-
-
-def _format_upload_error_reason(message: str) -> str:
-    """backend 업로드 ValueError 메시지를 화면 표시용 개조식 원인 문장으로 정리한다.
-
-    - 필수 열 누락: 내부 열 이름(ym, region, export_usd)을 사용자가 원본 CSV에서 확인할 수 있는 이름으로 바꾼다.
-      파일에서 읽은 원본 열 이름에는 _md_plain() 이스케이프를 유지한다 (보안 체크리스트 7-b).
-    - 용량 초과: 서술형 문장을 개조식(예: '용량 초과 (5.5MB, 상한 5MB)')으로 통일한다.
-    - 그 밖의 오류: 기존과 같이 전체 문장을 _md_plain()으로 이스케이프한다.
-    """
-    if message.startswith("필수 열 누락:"):
-        body = message.removeprefix("필수 열 누락:").strip()
-        missing_part, sep, found_part = body.partition(" (원자료 열: ")
-        missing_cols = [col.strip() for col in missing_part.split(",") if col.strip()]
-        if missing_cols:
-            labels = [_MISSING_COLUMN_LABELS.get(col, _md_plain(col)) for col in missing_cols]
-            reason = f"필수 열 누락: {', '.join(labels)} 필요"
-            if sep:
-                found_raw = found_part.removesuffix(")")
-                reason += f" (이 파일에서 읽은 열: {_md_plain(found_raw)})"
-            return reason
-
-    if message.startswith("용량 초과: 파일 크기 ") and message.endswith("를 넘습니다."):
-        body = message.removeprefix("용량 초과: 파일 크기 ").removesuffix("를 넘습니다.")
-        size_text, sep, limit_text = body.partition("가 상한 ")
-        if sep and _is_mb_text(size_text) and _is_mb_text(limit_text):
-            return f"용량 초과 ({size_text}, 상한 {limit_text})"
-
-    if message.startswith("용량 초과: 데이터 행이 상한 ") and message.endswith("을 넘습니다."):
-        limit_text = message.removeprefix("용량 초과: 데이터 행이 상한 ").removesuffix("을 넘습니다.")
-        digits = limit_text.removesuffix("행").replace(",", "")
-        if limit_text.endswith("행") and digits.isascii() and digits.isdigit():
-            return f"용량 초과 (데이터 행 상한 {limit_text} 초과)"
-
-    return _md_plain(message)
-
-
 def _show_upload_error(file_name: str, exc: ValueError) -> None:
     """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다).
 
-    파일 이름과 사용자 파일에서 읽은 값(열 이름, 샘플 값)은 _md_plain으로 이스케이프해 글자 그대로 보인다.
+    파일 이름과 사용자 파일에서 읽은 값(열 이름, 샘플 값)이 섞인 오류 메시지 전체를
+    _md_plain으로 이스케이프해 글자 그대로 보인다.
     """
     message = str(exc)
     hint = next(
         (text for prefix, text in _UPLOAD_ERROR_HINTS.items() if message.startswith(prefix)),
         "파일 내용과 형식 확인",
     )
-    reason = _format_upload_error_reason(message)
-    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {reason}", icon="🚫")
+    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {_md_plain(str(exc))}", icon="🚫")
     st.markdown(f"- 고치는 방법: {hint}\n- 이 파일 내용은 저장하지 않음 → 고친 파일을 다시 업로드")
 
 
@@ -497,10 +450,10 @@ def render_forecast(upload: dict) -> dict | None:
     quarter = _select_forecast_quarter()
     refresh = st.sidebar.button(
         "최신 자료로 다시 예측",
-        type="primary",
+        type="secondary",
         key="forecast_refresh",
         width="stretch",
-        help="- 확정 매출·환율 자료가 바뀐 경우 새로 계산\n"
+        help="- 확정 매출, 환율 자료가 바뀐 경우 새로 계산\n"
         "- 같은 분기는 보관한 결과를 재사용하므로 다시 계산하려면 클릭",
     )
     st.sidebar.divider()
@@ -520,7 +473,7 @@ def render_forecast(upload: dict) -> dict | None:
         st.session_state.forecast_result = result
 
     if result["status"] != "ok":
-        st.warning(f"**{_format_quarter_ko(quarter)} 매출 예상 불가**\n\n- {result['brief']}")
+        st.warning(f"**{backend.quarter_text(quarter)} 매출 예상 불가**\n\n- {result['brief']}")
         if result["status"] == "no_data":
             st.caption("- 수출 CSV를 올렸는데도 이 안내가 보이면 환율 자료(data/fx.csv) 확인 필요")
         return result
@@ -539,10 +492,10 @@ def _select_forecast_quarter() -> str:
         "대상 분기 (매출을 예상할 분기)",
         quarters,
         index=index,
-        format_func=_format_quarter_ko,
+        format_func=backend.quarter_text,
         key="forecast_quarter",
-        help="- 선택 가능: 수출 자료가 있는 분기 + 진행 중인 분기\n"
-        "- 기본값: 이천시·청주시 수출이 모두 집계된 가장 최근 달의 분기",
+        help="- 예측 가능한 분기만 표시 (두 지역 수출, 환율, 과거 4개 분기 실적 필요)\n"
+        "- 기본값: 예측 가능한 가장 최근 분기",
     )
 
 
@@ -552,7 +505,7 @@ def _is_real_number(value: object) -> bool:
 
 
 def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple[bool, str]:
-    """상단 요약 카드의 신뢰도·한계 안내 배너 문구와 주의 강조(warning) 여부를 만든다."""
+    """상단 요약 카드의 분석 참고 배너 문구와 주의 강조(warning) 여부를 만든다."""
     forecast = result.get("forecast") or {}
     months = forecast.get("months_available")
     has_months = isinstance(months, int) and not isinstance(months, bool)
@@ -571,7 +524,7 @@ def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple
         high = forecast.get("upper_krw")
         if _is_real_number(est) and _is_real_number(low) and _is_real_number(high) and est > 0:
             band_width = float((high - low) / est * 100.0)
-            wide_band = band_width > 30.0
+            wide_band = band_width > backend.WIDE_BAND_PCTP
 
     band_method = forecast.get("band_method")
     half_width = forecast.get("band_half_width_pct")
@@ -588,23 +541,26 @@ def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple
         basis = "과거 오차 기반"
 
     is_caution = (has_months and months <= 1) or wide_band
-    parts: list[str] = []
+    items: list[str] = []
     if has_months:
         if months < 3:
-            parts.append(f"분기 3개월 중 {months}개월 수출만 반영 (남은 {3 - months}개월은 월평균 보정)")
+            items.append(f"분기 3개월 중 {months}개월 수출만 반영 (남은 {3 - months}개월은 월평균 보정)")
         else:
-            parts.append("분기 3개월 수출 모두 반영")
+            items.append("분기 3개월 수출 모두 반영")
     if band_width is not None:
         if wide_band:
-            parts.append(f"예상 범위 폭이 예상 매출의 {band_width:.1f}%로 넓음 (30% 초과)")
+            items.append(f"예상 범위 폭: 예상 매출의 {band_width:.1f}% ({backend.WIDE_BAND_PCTP:.0f}% 초과)")
         else:
-            parts.append(f"예상 범위 폭은 예상 매출의 {band_width:.1f}%")
-    parts.append(f"산출 근거: {basis}")
+            items.append(f"예상 범위 폭: 예상 매출의 {band_width:.1f}%")
+    items.append(f"산출 근거: {basis}")
 
-    body = " · ".join(parts)
-    if is_caution:
-        return True, f"**분석 신뢰도·한계 (주의):** {body} → 불확실성이 크므로 단독 판단보다 보조 참고용"
-    return False, f"**분석 신뢰도·한계:** {body}"
+    header = (
+        "**분석 참고 (주의):** 불확실성이 크므로 단독 판단보다 보조 참고용"
+        if is_caution
+        else "**분석 참고:**"
+    )
+    bullets = "\n".join(f"- {item}" for item in items)
+    return is_caution, f"{header}\n\n{bullets}"
 
 
 def _format_guidance_comparison(result: dict) -> str:
@@ -621,7 +577,7 @@ def _format_guidance_comparison(result: dict) -> str:
     f_dir = consistency.get("forecast_direction")
     g_dir = consistency.get("guidance_direction")
     if f_dir and g_dir:
-        return f"**{label}** (알트 예상 {f_dir} · 회사 전망 {g_dir})"
+        return f"**{label}** (알트 예상 {f_dir}, 회사 전망 {g_dir})"
     return f"**{label}**"
 
 
@@ -641,43 +597,50 @@ def _guidance_unknown_reason(result: dict, guidance: dict, consistency: dict) ->
     if g_dir is None:
         outlook = guidance.get("price_outlook")
         if outlook == "보합":
-            return "회사 가격 전망이 보합이라 상승·하락 방향 비교 불가"
+            return "회사 가격 전망이 보합이라 방향 비교 불가"
         if outlook in ("언급없음", "NA", None):
-            return "회사 발표에 뚜렷한 가격·출하 방향 언급 없음"
+            return "회사 발표에 뚜렷한 가격과 출하 방향 언급 없음"
         return "회사 발표의 가격 전망과 D램 출하 방향이 엇갈림"
     return "방향 비교에 필요한 정보 부족"
 
 
 def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> None:
-    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 신뢰도·한계 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
+    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 분석 참고 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
     facts = result["facts"]
     forecast = result.get("forecast") or {}
-    quarter_ko = _format_quarter_ko(facts["quarter"])
+    quarter_code = result.get("target_quarter") or forecast.get("quarter")
+    quarter_ko = backend.quarter_text(facts["quarter"])
 
-    verdict_display = "비교 불가"
+    verdict_display = "-"
     verdict_delta = None
     if consensus_view is not None and consensus_view["comparison"]["status"] == "ok":
-        verdict_display = _format_verdict_ko(consensus_view["facts"]["verdict"], with_tag=True)
-        verdict_delta = f"증권가 평균 {consensus_view['facts']['consensus']}"
+        verdict_display = _format_verdict_ko(consensus_view["facts"]["verdict"])
+        verdict_delta = f"증권가 예상 평균 {consensus_view['facts']['consensus']}"
 
     qoq_text = facts["qoq"]
     qoq_delta = f"{qoq_text} (지난 분기 대비)" if qoq_text not in ("-", "확인 불가") else None
 
     months_available = forecast.get("months_available")
     if isinstance(months_available, int) and not isinstance(months_available, bool):
-        months_value = f"3개월 중 {months_available}개월"
+        months_value = f"{months_available} / 3개월"
     else:
         months_value = facts["months"]
+    reflected_text = backend.quarter_reflected_months_text(result.get("exports"), quarter_code)
+    months_delta = reflected_text if reflected_text != "-" else None
 
     half_width = forecast.get("band_half_width_pct")
-    range_delta = f"과거 오차 ±{float(half_width):.1f}% 적용" if _is_real_number(half_width) else None
+    range_delta = (
+        f"과거 오차 ±{float(half_width):.1f}% 적용"
+        if forecast.get("band_method") != "ratio_range" and _is_real_number(half_width)
+        else None
+    )
 
     with st.container(border=True):
         st.subheader(
-            f"{quarter_ko} 분석 결과 한눈에 보기",
-            help="- 생산 거점(이천·청주) 메모리 반도체 수출 통계로 이번 분기 매출을 예상하고 증권가 평균과 비교한 핵심 요약",
+            f"SK하이닉스 {quarter_ko} 분석 결과 한눈에 보기",
+            help="- 생산 거점(이천, 청주) 메모리 반도체 수출 통계로 이번 분기 매출을 예상하고 증권가 예상 평균과 비교한 핵심 요약",
         )
-        col1, col2, col3, col4 = st.columns([1.05, 1.35, 1.35, 1.0])
+        col1, col2, col3, col4 = st.columns([1.0, 1.35, 1.0, 0.9])
         col1.metric(
             "알트 예상 매출",
             facts["estimate"],
@@ -691,6 +654,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
             facts["range"],
             delta=range_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 실제 매출이 들어올 가능성이 높은 예상 구간\n"
             "- 해석: 반영된 수출 개월이 적을수록 범위가 넓어짐\n"
             "- 산출: 과거 같은 방식으로 예상했을 때 오차의 60%가 들어온 폭을 양쪽에 적용",
@@ -700,14 +664,16 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
             verdict_display,
             delta=verdict_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 증권사들이 내놓은 매출 예상 평균(컨센서스)과 알트 예상 범위의 비교 결과\n"
-            "- 해석: 증권가 평균이 알트 범위 아래면 '예상보다 높음', 범위 안이면 '예상 수준', 위면 '예상보다 낮음'",
+            "- 해석: 증권가 예상 평균이 알트 범위 아래면 '예상보다 높음', 범위 안이면 '예상 수준', 위면 '예상보다 낮음'",
         )
         col4.metric(
             "반영된 수출",
             months_value,
-            delta="분기 3개월 기준",
+            delta=months_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 이번 분기 3개월 중 관세청 수출 통계가 공표된 개월 수\n"
             "- 해석: 아직 나오지 않은 달은 지금까지의 월평균으로 보정해 계산\n"
             "- 반영된 달이 적을수록 예상의 불확실성 증가",
@@ -735,10 +701,10 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
 
 def _show_forecast_error(quarter: str, exc: Exception) -> None:
     """run_forecast가 낸 오류의 원인과 확인할 곳을 보여 준다."""
-    quarter_ko = _format_quarter_ko(quarter)
+    quarter_ko = backend.quarter_text(quarter)
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter_ko} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
-        st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
+        st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재와 파일 이름")
     else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이다. 파일 값이 섞일 수 있어 서식 없이 보여 준다
         st.error(f"**{quarter_ko} 매출 예측 실패**\n\n- 원인: {_md_plain(exc)}", icon="🚫")
         st.markdown("- 확인할 곳: `data/actuals.csv` 형식, `data/transcripts/` 컨콜 파일 인코딩")
@@ -753,44 +719,37 @@ _VERDICT_NOTES = {
     "부합": "증권가 예상 평균이 알트 예상 범위 안 → 증권가 예상과 비슷한 실적 가능성",
     "하회 전망": "증권가 예상 평균 > 알트 예상 범위 상한 → 실제 매출이 증권가 예상에 못 미칠 가능성",
 }
-_TIMEPOINT_NOTES = {
-    "t1": "분기 3개월 중 1개월 수출만 반영된 초기 예상이라 오차가 큼 (참고: 같은 시점 증권가 평균 오차율 9.2%)",
-    "t2": "분기 3개월 중 2개월 수출이 반영된 시점 (참고: 같은 시점 증권가 평균 오차율 7.8%)",
-    "t3": "분기 3개월 수출이 모두 반영된 시점 (참고: 같은 시점 증권가 평균 오차율 5.3%)",
-}
-
-
 def render_consensus(result: dict | None) -> None:
     """알트 예상 범위와 증권가 예상 평균(컨센서스)을 비교해 판정, 그래프, 과거 검증 표를 보여 준다.
 
     계약:
         result: render_forecast()의 반환값. None이면 안내만 보여 준다.
-        session_state와 위젯은 쓰지 않는다 (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
+        session_state는 쓰지 않고 위젯은 consensus_show_labels(체크박스), consensus_track_period(라디오) 두 개만 둔다
+        (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
         FileNotFoundError, ValueError만 잡고 그 밖의 예외는 잡지 않는다. 실패해도 다른 구역은 계속 그려진다.
         판정과 지표는 예측 실행일 이전 최신 컨센서스로 정하고, 추이 그래프와 기록 표는
-        backend.consensus_window 기간(다음 발표 분기 기간)만 보여 준다.
+        backend.consensus_window 기간(직전 분기 실적 발표일~이번 분기 발표 전날)만 보여 준다.
         반환값은 None이다.
     """
+    section_help = (
+        "- 출처: 금융정보업체 FnGuide 집계 증권가 예상 평균\n"
+        "- 비교 대상: 주가가 아닌 분기 매출\n"
+        "- 추이 기간: 직전 분기 실적 발표일부터 이번 분기 실적 발표 전날까지"
+    )
+    st.markdown("#### 증권가 예상 평균과 비교", help=section_help)
     if result is None:
-        st.subheader("증권가 예상 평균과 비교")
         st.info("- 매출 예측 결과 없음 → 증권가 예상과 비교 불가")
         return
     view = _load_consensus_view(result)
     if view is None:
         return
     comparison, facts = view["comparison"], view["facts"]
-    section_help = (
-        f"- 출처: 금융정보업체 FnGuide 집계 증권가 예상 평균 (기준일: {facts['consensus_date']})\n"
-        "- 비교 대상: 주가가 아닌 분기 매출\n"
-        "- 추이 기간: 직전 분기 실적 발표일부터 이번 분기 발표 전날까지(다음 발표 분기·FQ1 기준)"
-    )
-    st.subheader("증권가 예상 평균과 비교", help=section_help)
 
     if comparison["status"] == "no_forecast":
         st.info("- 이 분기 매출 예상 없음 → 판정 불가")
         return
     if comparison["status"] == "no_consensus":
-        st.info(f"- {_format_quarter_ko(facts['quarter'])} 증권가 예상 평균 자료 없음")
+        st.info(f"- {backend.quarter_text(facts['quarter'])} 증권가 예상 평균 자료 없음")
         _show_quarter_track(result)
         return
 
@@ -808,26 +767,20 @@ def render_consensus(result: dict | None) -> None:
         help="- 계산: (알트 예상 매출 ÷ 증권가 예상 평균 - 1) × 100\n- 참고용 수치이며 판정은 차이가 아니라 예상 범위로 결정",
     )
     col4.metric(
-        "판정 결과",
+        "증권가 예상 대비",
         _format_verdict_ko(facts["verdict"]),
-        help="- 증권가 예상 평균이 알트 예상 범위(하한\\~상한) 안이면 '예상 수준(부합)'\n"
-        "- 범위 아래면 '예상보다 높음(상회)', 위면 '예상보다 낮음(하회)'",
+        help="- 증권가 예상 평균이 알트 예상 범위(하한\\~상한) 안이면 '예상 수준'\n"
+        "- 범위 아래면 '예상보다 높음', 위면 '예상보다 낮음'",
     )
 
     lines = [f"- 판정 근거: {_VERDICT_NOTES.get(facts['verdict'], _format_verdict_ko(facts['verdict']))}"]
-    if view["timepoint"] in _TIMEPOINT_NOTES:
-        lines.append(f"- 반영 시점: {_TIMEPOINT_NOTES[view['timepoint']]}")
     if view["timepoint_note"]:
-        lines.append(f"- 주의: {_simplify_timepoint_note(view['timepoint_note'])}")
-    if comparison["wide_band"]:
-        lines.append(
-            f"- 주의: 예상 범위가 넓음 (상하한 차이가 예상 매출의 {_format_pct_text(facts['band_width'])}) → 판정은 참고용"
-        )
+        lines.append(f"- 주의: {view['timepoint_note']}")
     actual = view["actual"]
     if actual["status"] == "ok":
         lines.append(
             f"- 실적 발표됨: 실제 매출 {backend.trillion_text(actual['actual_krw'])}, 알트 오차 {facts['actual_error']}, "
-            f"실제 매출은 알트 예상 {actual['position']} (결과 발표 뒤 다시 계산한 값)"
+            f"실제 매출은 알트 예상 {actual['position']} (실적 발표 뒤 다시 계산한 값)"
         )
     st.markdown("\n".join(lines))
     _show_consensus_band(view, result)
@@ -835,25 +788,7 @@ def render_consensus(result: dict | None) -> None:
     _show_quarter_track(result)
     records = backend.consensus_display_table(backend.consensus_window_history(view, result))
     with st.expander(_consensus_records_label(window)):
-        st.dataframe(
-            records,
-            hide_index=True,
-            column_config=_filter_column_config(
-                records,
-                {
-                    "컨센서스(조 원)": st.column_config.TextColumn("증권가 예상 평균(조 원)"),
-                },
-            ),
-        )
-
-
-def _simplify_timepoint_note(note: str) -> str:
-    """시점 불일치 안내에서 t1/t2/t3 내부 기호를 쉬운 표현으로 바꾼다."""
-    return (
-        note.replace("t1 시점", "수출 1개월 반영 시점")
-        .replace("t2 시점", "수출 2개월 반영 시점")
-        .replace("t3 시점", "수출 3개월 반영 시점")
-    )
+        st.dataframe(records, hide_index=True)
 
 
 def _consensus_records_label(window: dict | None) -> str:
@@ -881,100 +816,133 @@ def _load_consensus_view(result: dict, show_errors: bool = True) -> dict | None:
         return None
 
 
+def _band_label_layout(
+    lower: float, upper: float, alt_val: float, cons_val: float
+) -> tuple[float, float, dict[str, dict[str, object]]]:
+    """범위 막대의 X축 domain(6% 여백)과 두 점의 라벨 정렬(겹침, 잘림 방지)을 계산한다."""
+    lo = min(lower, alt_val, cons_val)
+    hi = max(upper, alt_val, cons_val)
+    span = max(hi - lo, max(abs(alt_val), abs(cons_val), 1.0) * 0.05)
+    pad = span * 0.06
+    domain_min = lo - pad
+    domain_max = hi + pad
+    domain_span = domain_max - domain_min
+
+    layout: dict[str, dict[str, object]] = {
+        "alt": {"align": "center", "dx": 0},
+        "cons": {"align": "center", "dx": 0},
+    }
+    if abs(alt_val - cons_val) < domain_span * 0.12:
+        if alt_val <= cons_val:
+            layout["alt"] = {"align": "right", "dx": -8}
+            layout["cons"] = {"align": "left", "dx": 8}
+        else:
+            layout["cons"] = {"align": "right", "dx": -8}
+            layout["alt"] = {"align": "left", "dx": 8}
+
+    for key, val in (("alt", alt_val), ("cons", cons_val)):
+        if (val - domain_min) < domain_span * 0.10:
+            layout[key] = {"align": "left", "dx": 0}
+        elif (domain_max - val) < domain_span * 0.10:
+            layout[key] = {"align": "right", "dx": 0}
+
+    return domain_min, domain_max, layout
+
+
+# Streamlit은 width="stretch" 차트의 height를 X축과 축 제목까지 포함한 전체 높이로 맞춘다(autosize fit).
+# 105로 두면 그림 영역이 약 30px만 남아 점 위 수치가 위로 잘리고 점 아래 이름이 X축 눈금과 겹친다
+_BAND_CHART_HEIGHT = 150
+
+
 def _show_consensus_band(view: dict, result: dict) -> None:
-    """알트 예상 범위 막대 위에 알트 예상 매출과 증권가 예상 평균을 점으로 그린다."""
+    """이중 트랙 범위 막대 위에 알트 예상 매출과 증권가 예상 평균을 직접 라벨로 그린다 (범례 없음)."""
     forecast, consensus = result["forecast"], view["consensus"]
-    band = [{"from": forecast["lower_krw"] / 1e12, "to": forecast["upper_krw"] / 1e12, "row": "매출(조 원)"}]
-    alt_label = "알트 예상 매출"
-    consensus_label = f"증권가 예상 평균 ({consensus['consensus_date']})"
-    points = [
-        {"name": alt_label, "value": forecast["estimate_krw"] / 1e12, "row": "매출(조 원)"},
-        {"name": consensus_label, "value": consensus["consensus_revenue_krw"] / 1e12, "row": "매출(조 원)"},
-    ]
-    bar = alt.Chart(alt.Data(values=band)).mark_bar(height=26, opacity=0.22, color=_COLOR_ALT).encode(
-        x=alt.X("from:Q", title="매출 (조 원) · 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
-        x2="to:Q",
-        y=alt.Y("row:N", title=None, axis=None),
+    lower = float(forecast["lower_krw"]) / 1e12
+    upper = float(forecast["upper_krw"]) / 1e12
+    alt_val = float(forecast["estimate_krw"]) / 1e12
+    cons_val = float(consensus["consensus_revenue_krw"]) / 1e12
+    domain_min, domain_max, layout = _band_label_layout(lower, upper, alt_val, cons_val)
+
+    st.markdown(f"**알트 예상 범위:** {_md_tilde(view['facts']['range'])}")
+
+    row_label = "매출"
+    x_scale = alt.Scale(domain=[domain_min, domain_max], nice=False)
+    x_axis = alt.Axis(labelColor=_COLOR_AXIS_TEXT, titleColor=_COLOR_AXIS_TEXT, tickCount=6)
+    y_enc = alt.Y("row:N", title=None, axis=None)
+
+    rail = (
+        alt.Chart(alt.Data(values=[{"from": domain_min, "to": domain_max, "row": row_label}]))
+        .mark_bar(height=10, cornerRadius=5, color=_COLOR_GRID)
+        .encode(
+            x=alt.X("from:Q", title="매출 (조 원)", scale=x_scale, axis=x_axis),
+            x2="to:Q",
+            y=y_enc,
+        )
     )
-    dots = alt.Chart(alt.Data(values=points)).mark_point(size=180, filled=True).encode(
-        x="value:Q",
-        y=alt.Y("row:N", axis=None),
-        color=alt.Color(
-            "name:N",
-            title=None,
-            scale=alt.Scale(domain=[alt_label, consensus_label], range=[_COLOR_ALT, _COLOR_CONSENSUS]),
-        ),
-        shape=alt.Shape("name:N", title=None),
-        tooltip=[alt.Tooltip("name:N", title="구분"), alt.Tooltip("value:Q", title="매출(조 원)", format=",.1f")],
+    band_bar = (
+        alt.Chart(alt.Data(values=[{"from": lower, "to": upper, "row": row_label}]))
+        .mark_bar(height=16, cornerRadius=4, color=_COLOR_BAND)
+        .encode(x=alt.X("from:Q", scale=x_scale), x2="to:Q", y=y_enc)
     )
-    st.altair_chart((bar + dots).properties(height=90), width="stretch")
+    caps = (
+        alt.Chart(alt.Data(values=[{"x": lower, "row": row_label}, {"x": upper, "row": row_label}]))
+        .mark_tick(thickness=2.5, size=24, color=_COLOR_ALT)
+        .encode(x=alt.X("x:Q", scale=x_scale), y=y_enc)
+    )
+
+    layers = [rail, band_bar, caps]
+    point_specs = (
+        ("alt", alt_val, backend.KIND_ALT, _COLOR_ALT),
+        ("cons", cons_val, backend.KIND_CONSENSUS, _COLOR_CONSENSUS),
+    )
+    for key, val, label_name, hue in point_specs:
+        row = [{"value": val, "value_label": f"{val:.1f}조", "name": label_name, "row": row_label}]
+        point_chart = alt.Chart(alt.Data(values=row))
+        pos = layout[key]
+        layers.append(
+            point_chart.mark_circle(size=180, color=hue, stroke="white", strokeWidth=2).encode(
+                x=alt.X("value:Q", scale=x_scale),
+                y=y_enc,
+                tooltip=[
+                    alt.Tooltip("name:N", title="구분"),
+                    alt.Tooltip("value:Q", title="매출(조 원)", format=",.1f"),
+                ],
+            )
+        )
+        layers.append(
+            point_chart.mark_text(
+                dy=-18, dx=pos["dx"], align=pos["align"], fontSize=12, fontWeight="bold", color=hue
+            ).encode(x=alt.X("value:Q", scale=x_scale), y=y_enc, text="value_label:N")
+        )
+        layers.append(
+            point_chart.mark_text(
+                dy=20, dx=pos["dx"], align=pos["align"], fontSize=11, color=_COLOR_AXIS_TEXT
+            ).encode(x=alt.X("value:Q", scale=x_scale), y=y_enc, text="name:N")
+        )
+
+    chart = (
+        alt.layer(*layers)
+        .properties(height=_BAND_CHART_HEIGHT)
+        .configure_view(strokeWidth=0)
+        .configure_axis(
+            labelColor=_COLOR_AXIS_TEXT,
+            titleColor=_COLOR_AXIS_TEXT,
+            grid=False,
+            domainColor=_COLOR_GRID,
+            tickColor=_COLOR_GRID,
+        )
+    )
+    st.altair_chart(chart, width="stretch")
 
 
-_TIMELINE_KINDS = ["컨센서스", "알트 추정", "증권사"]
+_TIMELINE_KINDS = [backend.KIND_CONSENSUS, backend.KIND_ALT, backend.KIND_BROKER]
 _TIMELINE_COLORS = [_COLOR_CONSENSUS, _COLOR_ALT, _COLOR_BROKER]  # 그래프에 있는 종류만 범례에 넣는다
-_TIMELINE_LEGEND_EXPR = (
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : "
-    "datum.label == '알트 추정' ? '알트 예상 매출' : '개별 증권사'"
-)
-
-
-def _shift_iso_date(iso_date: str, days: int) -> str:
-    """'YYYY-MM-DD' 날짜를 days일 이동한 문자열을 돌려준다."""
-    from datetime import date, timedelta  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
-
-    return (date.fromisoformat(iso_date) + timedelta(days=days)).isoformat()
 
 
 def _alt_datetime(iso_date: str) -> alt.DateTime:
     """'YYYY-MM-DD' 문자열을 Vega-Lite DateTime 객체(UTC)로 바꾼다."""
     year, month, day = (int(part) for part in iso_date.split("-"))
     return alt.DateTime(year=year, month=month, date=day, utc=True)
-
-
-def _timeline_display_bounds(timeline: object, window: dict) -> tuple[str, str, str, str]:
-    """실제 데이터(증권가 예상·증권사 리포트)가 있는 기간으로 X축 범위를 계산해 빈 오른쪽 여백을 줄인다.
-
-    Returns:
-        (표시 시작일, 표시 마지막 데이터일, X축 시작일, X축 끝일).
-    """
-    data_dates = [
-        str(when)
-        for kind, when in zip(timeline["kind"], timeline["date"])
-        if kind != "알트 추정" and when
-    ]
-    start = window.get("start") or (min(data_dates) if data_dates else None)
-    last_data = max(data_dates) if data_dates else (window.get("last_data_date") or window.get("end"))
-    if not start or not last_data:
-        fallback = str(window.get("start") or window.get("end") or "")
-        return fallback, fallback, fallback, fallback
-    if last_data < start:
-        start = min(data_dates) if data_dates else last_data
-    x_start = _shift_iso_date(start, -1) if start == last_data else start
-    x_end = _shift_iso_date(last_data, 1)
-    return start, last_data, x_start, x_end
-
-
-def _major_broker_labels(timeline: object) -> list[dict]:
-    """추이 그래프의 증권사 점 중 최고·최저 매출 예상 2곳(1곳뿐이면 1곳)의 라벨 데이터를 뽑는다."""
-    brokers = [
-        {
-            "name": str(name),
-            "date": str(when),
-            "revenue_trillion": float(revenue),
-            "label": f"{name} ({float(revenue):.1f}조)",
-        }
-        for kind, name, when, revenue in zip(
-            timeline["kind"], timeline["name"], timeline["date"], timeline["revenue_trillion"]
-        )
-        if kind == "증권사"
-    ]
-    if not brokers:
-        return []
-    highest = max(brokers, key=lambda item: item["revenue_trillion"])
-    lowest = min(brokers, key=lambda item: item["revenue_trillion"])
-    if highest is lowest or (highest["name"] == lowest["name"] and highest["date"] == lowest["date"]):
-        return [highest]
-    return [highest, lowest]
 
 
 def _show_consensus_timeline(view: dict, result: dict) -> dict:
@@ -990,33 +958,37 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
     timeline = backend.consensus_timeline_table(view, reports_view, result)
     if len(timeline) == 0:
         if window["notes"]:
-            st.caption("\n".join(f"- {_simplify_window_note(note)}" for note in window["notes"]))
+            st.caption("\n".join(f"- {note}" for note in window["notes"]))
         return window
 
-    quarter_ko = _format_quarter_ko(view["quarter"])
-    display_start, display_end, x_start, x_end = _timeline_display_bounds(timeline, window)
-    st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({display_start}\\~{display_end})**")
+    quarter_ko = backend.quarter_text(view["quarter"])
+    meta = backend.timeline_chart_meta(timeline, window)
+    st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({meta['start']}\\~{meta['end']})**")
 
-    has_brokers = bool((timeline["kind"] == "증권사").any())
-    hover_only = True
+    has_brokers = meta["broker_count"] > 0
+    show_labels = False
     if has_brokers:
-        hover_only = st.checkbox(
-            "증권사 이름 마우스 올려서 확인 (기본)",
-            value=True,
-            key="consensus_hover_only",
-            help="- 기본 상태: 겹침을 막기 위해 증권사 점에 마우스를 올리면 이름과 매출 예상 표시\n"
-            "- 해제 시: 최고·최저 주요 증권사 2곳의 이름을 그래프에 함께 표시",
+        show_labels = st.checkbox(
+            "주요 증권사 이름 표시",
+            value=False,
+            key="consensus_show_labels",
+            help="- 끄면(기본): 증권사 점에 마우스를 올려 이름과 매출 예상 확인\n"
+            "- 켜면: 매출 예상이 가장 높은 곳과 낮은 곳 2곳의 이름을 그래프에 표시",
         )
 
-    shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if (timeline["kind"] == kind).any()]
+    present_kinds = set(timeline["kind"])
+    shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if kind in present_kinds]
     color = alt.Color(
         "kind:N",
         title=None,
         scale=alt.Scale(domain=[kind for kind, _ in shown], range=[hue for _, hue in shown]),
-        legend=alt.Legend(labelExpr=_TIMELINE_LEGEND_EXPR),
     )
-    x_scale = alt.Scale(domain=[_alt_datetime(x_start), _alt_datetime(x_end)]) if x_start and x_end else alt.Undefined
-    x_enc = alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d"), scale=x_scale)
+    x_scale = (
+        alt.Scale(domain=[_alt_datetime(meta["x_start"]), _alt_datetime(meta["x_end"])])
+        if meta["x_start"] and meta["x_end"]
+        else alt.Undefined
+    )
+    x_enc = alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d", tickCount=6), scale=x_scale)
     y_enc = alt.Y("revenue_trillion:Q", title="분기 매출 (조 원)", scale=alt.Scale(zero=False))
 
     base = alt.Chart(timeline).encode(
@@ -1030,50 +1002,38 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
         ],
     )
     layers = [
-        base.transform_filter(alt.datum.kind == "컨센서스").mark_line(
+        base.transform_filter(alt.datum.kind == backend.KIND_CONSENSUS).mark_line(
             interpolate="step-after", strokeWidth=2.2, clip=True
         ),
-        base.transform_filter(alt.datum.kind == "알트 추정").mark_line(
+        base.transform_filter(alt.datum.kind == backend.KIND_ALT).mark_line(
             strokeDash=[6, 4], strokeWidth=2.0, clip=True
         ),
-        base.transform_filter(alt.datum.kind == "증권사").mark_circle(
+        base.transform_filter(alt.datum.kind == backend.KIND_BROKER).mark_circle(
             size=120, opacity=0.9, stroke="white", strokeWidth=1, clip=True
         ),
     ]
-    if has_brokers and not hover_only:
-        major_brokers = _major_broker_labels(timeline)
-        if major_brokers:
-            layers.append(
-                alt.Chart(alt.Data(values=major_brokers))
-                .mark_text(dx=9, align="left", fontSize=11, fontWeight="bold", clip=True)
-                .encode(x=x_enc, y=y_enc, text="label:N", color=alt.value("#374151"))
-            )
+    if has_brokers and show_labels and meta["major_brokers"]:
+        layers.append(
+            alt.Chart(alt.Data(values=meta["major_brokers"]))
+            .mark_text(dx=9, align="left", fontSize=11, fontWeight="bold", clip=True)
+            .encode(x=x_enc, y=y_enc, text="label:N", color=alt.value(_COLOR_AXIS_TEXT))
+        )
 
-    st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
+    st.altair_chart(_style_chart(alt.layer(*layers).properties(height=300)), width="stretch")
     last_date = window["last_data_date"] or "-"
     lines = [f"- 증권가 예상 자료는 {last_date}까지 반영 (빈 오른쪽 구간 축소 표시)"]
-    alt_name = "결과 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
+    alt_name = "실적 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
     lines.append(f"- 알트 예상 매출: {alt_name}을 기간 전체 가로 점선으로 표시")
     if reports_view is not None and reports_view["summary"]["status"] == "ok":
-        shown_count = int((timeline["kind"] == "증권사").sum())
+        shown_count = meta["broker_count"]
         hidden = reports_view["summary"]["count"] - shown_count
         lines.append(
-            f"- 개별 증권사 점: ② 증권사 리포트 종합의 최신 예상 {shown_count}건 (마우스 호버 시 상세 확인"
+            f"- 개별 증권사 점: ② 탭의 최신 예상 {shown_count}건 (마우스를 올리면 상세 확인"
             + (f", 이전 발간 {hidden}건은 ② 표에서 확인" if hidden else "")
             + ")"
         )
     st.caption("\n".join(lines))
     return window
-
-def _simplify_window_note(note: str) -> str:
-    """consensus_window 안내 문구에서 내부 파일·작업 지시 표현을 순화한다."""
-    return (
-        note.replace("이 분기가 아직 FQ1이 아님", "아직 직전 분기 실적 발표 전이라 추이 집계 시작 전")
-        .replace("(convert_fnguide.py로 다시 변환)", "(자료 반영 전)")
-        .replace("(최신 엑셀로 다시 변환하면 늘어남)", "(이후 자료 반영 전)")
-        .replace(backend.POSTHOC_NOTE, "결과 발표 뒤 다시 계산한")
-    )
-
 
 def _show_track_score_banner(summary: dict) -> None:
     """사후 검증 차트 상단에 과거 판정 적중률과 단순 기준('예상 수준' 고정) 대조 결과를 강조 표시한다."""
@@ -1081,7 +1041,7 @@ def _show_track_score_banner(summary: dict) -> None:
     eval_total = summary["eval_total"]
     alt_hits = summary["alt_hits"]
     baseline_hits = summary["baseline_hits"]
-    period_ko = _format_quarter_range_ko(summary["quarters"] if scored > 0 else summary["eval_period"])
+    period_ko = backend.quarter_text(summary["quarters"] if scored > 0 else summary["eval_period"])
 
     if scored <= 0:
         st.info(
@@ -1095,27 +1055,19 @@ def _show_track_score_banner(summary: dict) -> None:
         if scored == eval_total
         else f"평가 기간 {eval_total}개 분기 중 자료가 있는 {scored}개 분기({_md_tilde(period_ko)}) 기준"
     )
-    headline = (
-        f"**과거 판정 적중률: {alt_hits} / {scored}회 ({hit_rate:.1f}%) · "
-        f"단순 기준('예상 수준' 고정) {baseline_hits}회**"
-    )
+    headline = f"**과거 판정 적중률: {alt_hits} / {scored}회 ({hit_rate:.1f}%)**"
     if alt_hits <= baseline_hits:
-        gap_note = (
-            "단순 기준과 동일"
-            if alt_hits == baseline_hits
-            else f"단순 기준보다 {baseline_hits - alt_hits}회 낮음"
-        )
-        st.warning(f"{headline} — {gap_note} ({scope_note}) → 단독 판단이 아닌 보조 참고용")
+        if alt_hits == baseline_hits:
+            compare_line = f"단순 기준('예상 수준' 고정)과 같은 {baseline_hits}회 → 단독 판단이 아닌 보조 참고용"
+        else:
+            compare_line = (
+                f"단순 기준('예상 수준' 고정) {baseline_hits}회보다 {baseline_hits - alt_hits}회 적음 "
+                "→ 단독 판단이 아닌 보조 참고용"
+            )
+        st.warning(f"{headline}\n\n- {compare_line}\n- {scope_note}")
     else:
-        st.info(
-            f"{headline} — 단순 기준 대비 +{alt_hits - baseline_hits}회 우위 ({scope_note}, 참고용)"
-        )
-
-
-_TRACK_LEGEND_EXPR = (
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : "
-    "datum.label == '알트 추정' ? '알트 예상 매출' : '실제 매출'"
-)
+        compare_line = f"단순 기준('예상 수준' 고정) {baseline_hits}회보다 {alt_hits - baseline_hits}회 많음"
+        st.info(f"{headline}\n\n- {compare_line}\n- {scope_note}, 참고용")
 
 
 def _show_quarter_track(result: dict) -> None:
@@ -1138,25 +1090,27 @@ def _show_quarter_track(result: dict) -> None:
         index=0,
         horizontal=True,
         key="consensus_track_period",
-        help="- 기본값은 최근 8개 분기 확대 표시 · 그래프를 드래그하거나 휠로 확대·이동 가능",
+        help="- 기본값: 최근 8개 분기\n- 전체 기간: 자료가 있는 모든 분기",
     )
     visible_quarters = all_quarters[-8:] if period_choice == "최근 8개 분기" else all_quarters
 
     long = backend.track_chart_long(track)
     labels = list(backend.TRACK_SERIES_LABELS.values())
-    color = alt.Color(
+    color_scale = alt.Scale(domain=labels, range=[_COLOR_ACTUAL, _COLOR_ALT, _COLOR_CONSENSUS])
+    line_color = alt.Color(
         "series:N",
         title=None,
-        scale=alt.Scale(domain=labels, range=[_COLOR_ACTUAL, _COLOR_ALT, _COLOR_CONSENSUS]),
-        legend=alt.Legend(labelExpr=_TRACK_LEGEND_EXPR),
+        scale=color_scale,
+        legend=alt.Legend(symbolType="stroke", symbolStrokeWidth=3, symbolOpacity=1),
     )
+    point_color = alt.Color("series:N", title=None, scale=color_scale, legend=None)
     tooltip = [
         alt.Tooltip("quarter:O", title="분기"),
         alt.Tooltip("series:N", title="구분"),
-        alt.Tooltip("stage:N", title="기준"),
+        alt.Tooltip("stage_label:N", title="기준"),
         alt.Tooltip("trillion:Q", title="매출(조 원)", format=",.2f"),
     ]
-    x = alt.X("quarter:O", title="분기")
+    x = alt.X("quarter:O", title="분기", axis=alt.Axis(labelAngle=0))
     y = alt.Y("trillion:Q", title="매출 (조 원)", scale=alt.Scale(zero=False))
     filtered = alt.Chart(long).transform_filter(
         alt.FieldOneOfPredicate(field="quarter", oneOf=visible_quarters)
@@ -1168,48 +1122,42 @@ def _show_quarter_track(result: dict) -> None:
     cons_only = alt.datum.series == labels[2]
 
     layers = [
-        past.transform_filter(alt_only).mark_rule(opacity=0.2, strokeWidth=7).encode(
-            x=x, y="lower:Q", y2="upper:Q", color=color
+        past.transform_filter(alt_only).mark_rule(opacity=0.2, strokeWidth=7, color=_COLOR_ALT).encode(
+            x=x, y="lower:Q", y2="upper:Q"
         ),
-        current.transform_filter(alt_only).mark_rule(opacity=0.35, strokeWidth=2.5, strokeDash=[4, 3]).encode(
-            x=x, y="lower:Q", y2="upper:Q", color=color
-        ),
+        current.transform_filter(alt_only).mark_rule(
+            opacity=0.35, strokeWidth=2.5, strokeDash=[4, 3], color=_COLOR_ALT
+        ).encode(x=x, y="lower:Q", y2="upper:Q"),
         past.transform_filter(actual_only).mark_line(
             strokeWidth=2.6, point=alt.OverlayMarkDef(filled=True, size=55)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         past.transform_filter(alt_only).mark_line(
             strokeWidth=2.2, strokeDash=[6, 4], point=alt.OverlayMarkDef(filled=True, size=50)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         past.transform_filter(cons_only).mark_line(
             strokeWidth=1.8, point=alt.OverlayMarkDef(filled=True, shape="square", size=55)
-        ).encode(x=x, y=y, color=color, tooltip=tooltip),
+        ).encode(x=x, y=y, color=line_color, tooltip=tooltip),
         current.mark_point(shape="diamond", filled=False, size=150, strokeWidth=2).encode(
-            x=x, y=y, color=color, tooltip=tooltip
+            x=x, y=y, color=point_color, tooltip=tooltip
         ),
     ]
-    st.altair_chart(alt.layer(*layers).properties(height=320).interactive(), width="stretch")
+    st.altair_chart(_style_chart(alt.layer(*layers).properties(height=320)), width="stretch")
 
     track_table = backend.track_display_table(track)
     st.dataframe(
         track_table,
         hide_index=True,
-        column_config=_filter_column_config(
-            track_table,
-            {
-                "기준": st.column_config.TextColumn("기준 시점"),
-                "실적": st.column_config.TextColumn("실제 매출(조 원)"),
-                "알트(범위)": st.column_config.TextColumn("알트 예상(범위, 조 원)"),
-                "컨센서스": st.column_config.TextColumn("증권가 예상(조 원)"),
-                "실적 서프라이즈": st.column_config.TextColumn("깜짝 실적 여부"),
-            },
-        ),
+        column_config={
+            "적중": st.column_config.TextColumn(
+                "적중",
+                help="실제 매출이 증권가 예상 평균의 ±5.3% 안이면 '예상 수준'으로 보고 알트 판정과 같으면 O",
+            ),
+        },
     )
     st.caption(
-        "- 선 구분: 실제 매출(짙은 실선) · 알트 예상 매출(파란 파선 + 음영 범위) · 증권가 예상 평균(주황 사각형 실선) · "
-        "그래프 드래그·휠로 확대/이동 가능\n"
-        "- 채운 점과 선: 지난 분기, 3개월 수출이 모두 나온 시점(분기 끝난 다음 달 16일) 기준으로 다시 계산한 값\n"
-        "- 속이 빈 마름모와 점선 범위: 실적 발표 전 현재 분기의 예상 값 (기준 시점이 달라 선으로 잇지 않음)\n"
-        "- 깜짝 실적 여부: 실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높으면 '상회', 낮으면 '하회'"
+        "- 선 구분: 실제 매출(짙은 실선), 알트 예상 매출(파란 파선과 음영 범위), 증권가 예상 평균(주황 사각형 실선)\n"
+        "- 채운 점과 선: 지난 분기, 3개월 수출이 모두 나온 시점(분기 끝난 다음 달 16일) 기준으로 실적 발표 뒤 다시 계산한 값\n"
+        "- 속이 빈 마름모와 점선 범위: 실적 발표 전 현재 분기의 예상 값 (기준 시점이 달라 선으로 잇지 않음)"
     )
 
 def _md_tilde(text: str) -> str:
@@ -1220,33 +1168,6 @@ def _md_tilde(text: str) -> str:
 # =============================================================================
 # F. 리포트 종합 (Must ③: 알트 팀이 정리해 올린 data/reports.csv)
 # =============================================================================
-def _clean_report_highlight(item: str, summary: dict, result: dict) -> str:
-    """backend.reports_highlights 문장의 내부 용어와 '%p' 오용을 쉬운 표현으로 순화한다."""
-    text = (
-        item.replace("%p", "%")
-        .replace("증권사 간 추정 차이(최고-최저) 평균 대비 ", "증권사 예상치 차이(최고-최저): 평균의 ")
-        .replace("발간일 컨센서스 대비:", "발간일 증권가 예상 평균 대비:")
-        .replace("컨센서스보다", "증권가 예상 평균보다")
-        .replace("컨센서스와 같은 수준", "증권가 예상 평균과 같은 수준")
-        .replace("리포트 평균 vs 컨센서스", "리포트 평균 vs 증권가 예상 평균")
-        .replace("컨센서스 기준일이 최신 리포트보다 이전 → 컨센서스 자료 갱신 확인 필요", "증권가 예상 평균 기준일이 최신 리포트보다 이전")
-        .replace("알트 추정 ", "알트 예상 매출 ")
-        .replace("숫자 점검 필요 ", "다른 증권사와 차이가 큰 예상 ")
-        .replace("(표의 '점검' 열, 원문에서 단위와 분기 확인)", "(표의 '유의 사항' 열 참고)")
-        .replace("원문 대조 전 리포트 ", "추가 확인 예정 리포트 ")
-        .replace("(checked_by 확인필요)", "(원문 최종 확인 진행 중)")
-    )
-    if text.endswith("리포트 범위 밖") and result.get("status") == "ok":
-        estimate = result["forecast"].get("estimate_krw")
-        min_krw = summary.get("min_krw")
-        max_krw = summary.get("max_krw")
-        if isinstance(estimate, (int, float)) and isinstance(min_krw, (int, float)) and estimate < min_krw:
-            text = text.removesuffix("리포트 범위 밖") + f"가장 낮은 리포트({backend.trillion_text(min_krw)})보다 낮음"
-        elif isinstance(estimate, (int, float)) and isinstance(max_krw, (int, float)) and estimate > max_krw:
-            text = text.removesuffix("리포트 범위 밖") + f"가장 높은 리포트({backend.trillion_text(max_krw)})보다 높음"
-    return text
-
-
 def render_reports(result: dict | None) -> None:
     """증권사 리포트 예상을 증권사별 최신 1건으로 모아 요약 지표, 핵심 정리, 비교 차트, 표로 보여 준다.
 
@@ -1260,8 +1181,8 @@ def render_reports(result: dict | None) -> None:
         session_state는 쓰지 않는다. 위젯 key는 reports_로 시작한다.
         key_point는 st.dataframe으로만 보여 준다 (마크다운으로 해석하지 않음).
     """
-    st.subheader(
-        "증권사 리포트 종합",
+    st.markdown(
+        "#### 증권사 최신 리포트와 알트 예상 비교",
         help="- 알트 팀이 증권사 리포트 원문을 AI로 요약하고 원문과 대조해 정리한 자료\n"
         "- 한 증권사로 통계가 쏠리지 않도록 증권사별 최신 1건만 집계",
     )
@@ -1274,7 +1195,7 @@ def render_reports(result: dict | None) -> None:
     facts, summary, export = view["facts"], view["summary"], view["export"]
     scope = _reports_scope_note(view)
     if summary["status"] != "ok":
-        st.info(f"- {_format_quarter_ko(facts['quarter'])} 리포트 자료 미등록\n- {scope}")
+        st.info(f"- {backend.quarter_text(facts['quarter'])} 리포트 자료 미등록\n- {scope}")
         return
     consensus_view = _load_consensus_view(result, show_errors=False)
     alt_estimate = result["facts"]["estimate"] if result["status"] == "ok" else "-"
@@ -1302,26 +1223,25 @@ def render_reports(result: dict | None) -> None:
         col2.metric(
             "증권가 예상에 필요한 수출",
             consensus_export,
-            help="- 증권가 예상 평균 매출이 나오려면 필요한 이천·청주 분기 수출 규모\n- 계산: 증권가 예상 평균 ÷ 수출 1달러당 매출",
+            help="- 증권가 예상 평균 매출이 나오려면 필요한 이천, 청주 분기 수출 규모\n- 계산: 증권가 예상 평균 ÷ 수출 1달러당 매출",
         )
         col3.metric(
             "리포트 평균에 필요한 수출",
             backend.export_text(export["mean_export_usd"]),
-            help="- 리포트 평균 예상 매출이 나오려면 필요한 이천·청주 분기 수출 규모",
+            help="- 리포트 평균 예상 매출이 나오려면 필요한 이천, 청주 분기 수출 규모",
         )
         col4.metric(
             "수출 1달러당 매출",
             f"{export['krw_per_export_usd']:,.0f}원",
             help="- 계산: 알트 예상 매출 ÷ 알트 분기 수출 예상 (= 수출 대비 매출 배수 × 분기 평균 환율)",
         )
-        st.caption("- 각 매출 예상이 나오려면 이천·청주에서 이번 분기 수출이 얼마나 필요한지 환산한 참고값")
+        st.caption("- 각 매출 예상이 나오려면 이천, 청주에서 이번 분기 수출이 얼마나 필요한지 환산한 참고값")
 
     highlights = backend.reports_highlights(view, consensus_view, result)
     if highlights:
-        cleaned_highlights = [_clean_report_highlight(item, summary, result) for item in highlights]
         with st.container(border=True):
             st.markdown("**핵심 정리**")
-            st.markdown("\n".join(f"- {_md_tilde(item)}" for item in cleaned_highlights))
+            st.markdown("\n".join(f"- {_md_tilde(item)}" for item in highlights))
 
     _show_reports_chart(backend.revenue_comparison_table(view, consensus_view, result))
     checks = backend.reports_checks(view, consensus_view, result)
@@ -1334,25 +1254,17 @@ def render_reports(result: dict | None) -> None:
     st.dataframe(
         table,
         hide_index=True,
-        column_config=_filter_column_config(
-            table,
-            {
-                "매출 추정(조 원)": st.column_config.TextColumn("매출 예상(조 원)"),
-                "발간일 컨센서스(조 원)": st.column_config.TextColumn("발간일 증권가 예상(조 원)"),
-                "컨센 대비": st.column_config.TextColumn("증권가 예상 대비"),
-                "수출 환산(억 달러)": st.column_config.TextColumn("필요한 수출(억 달러)"),
-                "점검": st.column_config.TextColumn("유의 사항"),
-                "원문": st.column_config.LinkColumn("원문", display_text=r"https?://(?:www\.)?([^/]+)"),
-            },
-        ),
+        column_config={
+            "원문": st.column_config.LinkColumn("원문", display_text=r"https?://(?:www\.)?([^/]+)"),
+        },
     )
     lines = [
         f"- {scope}",
-        "- 핵심 포인트: 알트 팀이 리포트 원문을 AI로 요약한 한 줄 (원문은 링크로 연결, 투자의견·목표주가 미표시)",
+        "- 핵심 포인트: 알트 팀이 리포트 원문을 AI로 요약한 한 줄 (원문은 링크로 연결, 투자의견과 목표주가 미표시)",
     ]
-    if "확인" in table.columns:
+    if backend.REPORTS_CHECKED_COLUMN in table.columns:
         lines.append("- 확인 전: 알트 팀이 원문과 최종 대조 중인 리포트 포함")
-    if "점검" in table.columns:
+    if backend.REPORTS_NOTE_COLUMN in table.columns:
         lines.append("- 유의 사항: 다른 자료와 차이가 커서 참고 시 유의가 필요한 예상치 (평균 집계에는 포함)")
     st.caption("\n".join(lines))
 
@@ -1384,12 +1296,6 @@ def _reports_scope_note(view: dict) -> str:
     return f"집계 범위: {view['cutoff']}까지 발간된 리포트"
 
 
-_REPORTS_LEGEND_EXPR = (
-    "datum.label == '증권사' ? '개별 증권사' : "
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : '알트 예상 매출'"
-)
-
-
 def _show_reports_chart(table: object) -> None:
     """증권사 예상, 증권가 예상 평균, 알트 예상 매출을 매출 축 위의 점으로 그린다 (툴팁에 필요한 수출액)."""
     if len(table) == 0:
@@ -1404,10 +1310,9 @@ def _show_reports_chart(table: object) -> None:
                 "kind:N",
                 title="구분",
                 scale=alt.Scale(
-                    domain=["증권사", "컨센서스", "알트 추정"],
+                    domain=[backend.KIND_BROKER, backend.KIND_CONSENSUS, backend.KIND_ALT],
                     range=[_COLOR_BROKER, _COLOR_CONSENSUS, _COLOR_ALT],
                 ),
-                legend=alt.Legend(labelExpr=_REPORTS_LEGEND_EXPR),
             ),
             tooltip=[
                 alt.Tooltip("name:N", title="이름"),
@@ -1418,7 +1323,7 @@ def _show_reports_chart(table: object) -> None:
         )
         .properties(height=36 * len(table) + 40)
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(_style_chart(chart), width="stretch")
 
 # =============================================================================
 # C. 수출 현황 (담당: 신해성)
@@ -1465,16 +1370,15 @@ def render_exports(upload: dict) -> None:
     """
     imported = upload["imported"]
 
-    st.subheader("생산 거점 수출 현황 (이천시 · 청주시)")
-    st.caption("메모리 반도체 · 자료 반영 결과와 월별 수출 추이")
+    st.markdown("#### 자료 반영 결과와 월별 수출 (이천시, 청주시)")
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("올린 행", f"{imported['raw_rows']:,}행", help="- 불러온 CSV 전체 행 수")
-    col2.metric("분석에 쓴 행", f"{imported['clean_rows']:,}행", help="- 이천·청주 메모리 반도체 행만 골라 분석에 사용한 수")
-    col3.metric("새로 추가된 행", f"{imported['added']:,}행", help="- 기존 저장 자료에 없던 월·지역 행 수")
+    col2.metric("분석에 쓴 행", f"{imported['clean_rows']:,}행", help="- 이천, 청주 메모리 반도체 행만 골라 분석에 사용한 수")
+    col3.metric("새로 추가된 행", f"{imported['added']:,}행", help="- 기존 저장 자료에 없던 월, 지역 행 수")
     col4.metric("기존 행 갱신", f"{imported['updated']:,}행", help="- 기존 저장 자료에 이미 있어 새 값으로 바꾼 행 수")
 
-    st.caption("- 같은 월·지역 자료는 새 값으로 갱신, 없던 달은 추가 (아래 차트 필터는 그래프에만 적용)")
+    st.caption("- 같은 월, 지역 자료는 새 값으로 갱신, 없던 달은 추가 (아래 차트 필터는 그래프에만 적용)")
 
     # 다른 구역의 상태는 변경하지 않는다. 위젯 키가 오류 중단으로 지워졌으면 백업 키에서 복원한다.
     saved_months = st.session_state.get("exports_months_saved")
@@ -1500,7 +1404,7 @@ def render_exports(upload: dict) -> None:
     table = backend.exports_chart_table(imported["exports"], last_months=months)
 
     if len(table) == 0:
-        st.info("- 차트로 표시할 이천시·청주시 수출 자료 없음")
+        st.info("- 차트로 표시할 이천시, 청주시 수출 자료 없음")
         return
 
     options = list(table.columns)
@@ -1532,8 +1436,8 @@ def render_exports(upload: dict) -> None:
         return
 
     st.caption(
-        f"표시 구간 {table.index[0]} ~ {table.index[-1]} · 최근 {len(table)}개월 · "
-        "단위: 억 달러 · 출처: 관세청 시군구별 수출"
+        f"표시 구간 {table.index[0]} ~ {table.index[-1]}, 최근 {len(table)}개월, "
+        "단위: 억 달러, 출처: 관세청 시군구별 수출"
     )
 
     chart = (
@@ -1541,12 +1445,15 @@ def render_exports(upload: dict) -> None:
         .transform_filter(alt.FieldOneOfPredicate(field="region", oneOf=regions))
         .mark_line(point=True, strokeWidth=2.2)
         .encode(
-            x=alt.X("ym:O", title="월"),
+            x=alt.X("ym:O", title="월", axis=alt.Axis(labelAngle=-45)),
             y=alt.Y("export_100m_usd:Q", title="수출 (억 달러)", axis=alt.Axis(format=",.1f")),
             color=alt.Color(
                 "region:N",
                 title="지역",
-                scale=alt.Scale(range=[_COLOR_ALT, _COLOR_CONSENSUS, _COLOR_ACTUAL, _COLOR_BROKER]),
+                scale=alt.Scale(
+                    domain=["이천시", "청주시"],
+                    range=[_COLOR_REGION_ICHEON, _COLOR_REGION_CHEONGJU],
+                ),
             ),
             tooltip=[
                 alt.Tooltip("ym:O", title="월"),
@@ -1556,7 +1463,7 @@ def render_exports(upload: dict) -> None:
         )
         .properties(height=380)
     )
-    st.altair_chart(chart, width="stretch")
+    st.altair_chart(_style_chart(chart), width="stretch")
 
 # =============================================================================
 # D. 상세 데이터 표 (담당: 이다현)
@@ -1569,14 +1476,13 @@ def render_details(upload: dict, result: dict | None) -> None:
         result: render_forecast()의 반환값. None이면 예측에 딸린 부분(분기 집계, 예측 기록)은 건너뛴다
         (AI 요약 브리프는 상단 고정 요약 카드에서 표시한다)
     """
-    st.subheader("상세 데이터 표")
     if result is None:
         st.info("- 매출 예측 결과 없음 → 분기별 집계와 예측 기록은 표시 불가")
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["분석에 쓴 수출 자료", "분기별 집계", "예측 기록", "올린 원본 CSV"])
 
     with tab_clean:
-        st.caption("- 이천시·청주시 메모리 반도체 월별 수출 (저장 자료 + 이번 불러온 자료 전체)")
+        st.caption("- 이천시, 청주시 메모리 반도체 월별 수출 (저장 자료와 이번에 불러온 자료 전체)")
         exports_table = backend.exports_display_table(upload["imported"]["exports"])
         st.dataframe(exports_table, hide_index=True)
 
@@ -1586,38 +1492,20 @@ def render_details(upload: dict, result: dict | None) -> None:
         else:
             st.caption("- 두 지역 수출이 모두 있는 달만 더한 분기 합계와 분기 평균 환율")
             quarterly_table = backend.quarterly_display_table(result["quarterly"])
-            st.dataframe(
-                quarterly_table,
-                hide_index=True,
-                column_config=_filter_column_config(
-                    quarterly_table,
-                    {"반영 개월": st.column_config.NumberColumn("반영된 수출 개월")},
-                ),
-            )
+            st.dataframe(quarterly_table, hide_index=True)
 
     with tab_history:
         if result is None:
             st.info("- 매출 예측 결과 없음 → 예측 기록 표시 불가")
         else:
             st.caption(
-                f"- {_format_quarter_ko(result['target_quarter'])} 예측 실행 기록 · 같은 날 다시 실행하면 그날 값으로 갱신"
+                f"- {backend.quarter_text(result['target_quarter'])} 예측 실행 기록 (같은 날 다시 실행하면 그날 값으로 갱신)"
             )
             history_table = backend.history_display_table(result["history"])
-            st.dataframe(
-                history_table,
-                hide_index=True,
-                column_config=_filter_column_config(
-                    history_table,
-                    {
-                        "예상 매출(조 원)": st.column_config.TextColumn("알트 예상 매출(조 원)"),
-                        "직전 분기 대비": st.column_config.TextColumn("지난 분기 대비"),
-                        "적용 비율": st.column_config.TextColumn("수출 대비 매출 배수"),
-                    },
-                ),
-            )
+            st.dataframe(history_table, hide_index=True)
 
     with tab_raw:
-        st.caption("- 불러온 CSV 원본 그대로 (다른 지역·품목 행 포함)")
+        st.caption("- 불러온 CSV 원본 그대로 (다른 지역과 품목 행 포함)")
         st.dataframe(upload["raw"], column_config=_raw_column_labels(upload["raw"]), hide_index=True)
 
 
@@ -1633,13 +1521,13 @@ def _show_llm_status(llm: dict | None) -> None:
         return
     if llm["llm_message"]:
         st.warning(f"- {llm['llm_message']}\n- 상태: {llm['llm_status']}")
-        if llm["retryable"] and st.button("AI 브리프 다시 받기", key="details_llm_retry"):
+        if llm["retryable"] and st.button("AI 브리프 다시 받기", key="forecast_llm_retry"):
             st.session_state.forecast_cache_key = None
             st.rerun()
     elif llm["usage"]:
         usage = llm["usage"]
         st.caption(
-            f"실제 Claude 응답 · 모델 {usage['model']} · 입력 {usage['input_tokens']:,} 토큰 · "
+            f"실제 Claude 응답: 모델 {usage['model']}, 입력 {usage['input_tokens']:,} 토큰, "
             f"출력 {usage['output_tokens']:,} 토큰"
         )
 
@@ -1664,7 +1552,7 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 
 
 # =============================================================================
-# 실행 순서 (담당: 강민규). 상단 고정 요약(A → B) 뒤 4개 탭(E, F, C, D)으로 나눠 보여 준다.
+# 실행 순서 (담당: 강민규). 상단 고정 요약(A → B) 뒤 5개 탭(E, F, C, D, A)으로 나눠 보여 준다.
 # 예상하지 못한 예외(코드 실수)는 여기 한 곳에서만 잡는다 (보안 체크리스트 7-a). 화면에는 일반 안내만 보이고
 # Traceback은 로그(로컬 터미널, Cloud 로그)에만 남긴다. Community Cloud는 showErrorDetails를 고정해 설정으로는 숨길 수 없다.
 # st.stop(), st.rerun()은 Exception이 아닌 BaseException을 상속하므로 이 처리에 걸리지 않는다.
@@ -1673,9 +1561,15 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 try:
     upload = load_upload()
     result = render_forecast(upload)
-    _render_sidebar_glossary()
-    tab_consensus, tab_reports, tab_exports, tab_details = st.tabs(
-        ["① 시장 기대 비교", "② 증권사 리포트 종합", "③ 생산 거점 수출 현황", "④ 상세 데이터 표"]
+    _render_sidebar_info()
+    tab_consensus, tab_reports, tab_exports, tab_details, tab_upload = st.tabs(
+        [
+            "① 시장 기대 비교",
+            "② 증권사 리포트 종합",
+            "③ 생산 거점 수출 현황",
+            "④ 상세 데이터 표",
+            "⑤ 데이터 업로드",
+        ]
     )
     with tab_consensus:
         render_consensus(result)
@@ -1685,6 +1579,8 @@ try:
         render_exports(upload)
     with tab_details:
         render_details(upload, result)
+    with tab_upload:
+        render_upload_tab(upload)
 except Exception:  # 이 한 곳만 허용 (test_app_screens.py AP04)
     import logging  # 팀 규칙 3: 맨 위 import 줄을 고치지 않으려고 여기서 가져온다
 

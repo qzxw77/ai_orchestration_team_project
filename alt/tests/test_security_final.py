@@ -726,7 +726,7 @@ def test_sec7_llm_failure_shows_cause_without_exception_text(tmp_path, monkeypat
         assert not app.exception and len(state.requests) == 2  # 가이던스 1번, 브리프 1번 (재시도 없음)
         warnings = "\n".join(warning.value for warning in app.warning)
         assert llm_module.LLM_STATUS_MESSAGES[llm_module.LLM_STATUS_AUTH][0] in warnings and "상태: auth" in warnings
-        assert "details_llm_retry" not in _button_keys(app)
+        assert "forecast_llm_retry" not in _button_keys(app)
         assert "invalid x-api-key" not in _screen_text(app)
         _assert_no_internal_details(_screen_text(app), tmp_path)
 
@@ -786,26 +786,100 @@ def test_sec7_llm_messages_hide_internal_setting_names():
     assert {status: names for status, names in leaked.items() if names} == {}
 
 
-def _unescaped_exception_fields(source: str) -> list[int]:
-    """st.* 출력 호출 속 f-string에서 예외 변수(exc)를 _md_plain 없이 그대로 넣은 줄 번호."""
-    lines = []
-    for node in ast.walk(ast.parse(source)):
+_SAFE_STR_PREDICATES = {"startswith", "endswith", "find", "rfind", "index", "rindex", "count", "isdigit", "isascii"}
+
+
+def _is_md_plain_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_md_plain"
+
+
+def _uses_tracked_exc_value(node: ast.AST, tracked: set[str]) -> bool:
+    """_md_plain(...) 안쪽과 불리언 조건식은 제외하고, 예외 문자열 값이 식 결과에 섞이는지 확인한다."""
+    if _is_md_plain_call(node):
+        return False
+    if isinstance(node, ast.Name):
+        return node.id in tracked
+    if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        return _uses_tracked_exc_value(node.elt, tracked)
+    if isinstance(node, ast.DictComp):
+        return _uses_tracked_exc_value(node.key, tracked) or _uses_tracked_exc_value(node.value, tracked)
+    if isinstance(node, ast.IfExp):
+        return _uses_tracked_exc_value(node.body, tracked) or _uses_tracked_exc_value(node.orelse, tracked)
+    if isinstance(node, ast.Compare):
+        return False
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _SAFE_STR_PREDICATES):
+        return False
+    return any(_uses_tracked_exc_value(child, tracked) for child in ast.iter_child_nodes(node))
+
+
+def _walk_without_nested_defs(stmts: list[ast.stmt]):
+    """중첩 함수/클래스 본문은 제외하고 현재 스코프의 AST 노드만 순회한다."""
+    stack = list(stmts)
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _collect_unescaped_in_scope(stmts: list[ast.stmt]) -> list[int]:
+    tracked = {"exc"}
+    nodes = list(_walk_without_nested_defs(stmts))
+    for node in nodes:
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            tracked.add(node.name)
+    changed = True
+    while changed:
+        changed = False
+        for node in nodes:
+            if isinstance(node, ast.Assign) and _uses_tracked_exc_value(node.value, tracked):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id not in tracked:
+                        tracked.add(target.id)
+                        changed = True
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and node.value is not None
+                and isinstance(node.target, ast.Name)
+                and _uses_tracked_exc_value(node.value, tracked)
+                and node.target.id not in tracked
+            ):
+                tracked.add(node.target.id)
+                changed = True
+
+    lines: list[int] = []
+    for node in nodes:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "st"):
             continue
-        for arg in node.args:
-            for part in ast.walk(arg):
-                if (isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name)
-                        and part.value.id == "exc"):
-                    lines.append(part.lineno)
-    return sorted(lines)
+        for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+            if _uses_tracked_exc_value(arg, tracked):
+                lines.append(arg.lineno)
+    return lines
+
+
+def _unescaped_exception_fields(source: str) -> list[int]:
+    """st.* 출력 호출에서 예외 변수(exc)나 str(exc)를 담은 지역 변수를 _md_plain 없이 넣은 줄 번호."""
+    tree = ast.parse(source)
+    lines = _collect_unescaped_in_scope(
+        [stmt for stmt in tree.body if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            lines.extend(_collect_unescaped_in_scope(node.body))
+    return sorted(set(lines))
 
 
 def test_sec7_exception_text_is_shown_without_markdown():
-    """팀 data 파일 오류(예측, 컨센서스, 리포트)의 예외 문장도 _md_plain을 거쳐 링크나 서식이 되지 않는다."""
+    """업로드 및 팀 data 파일 오류(예측, 컨센서스, 리포트)의 예외 문장도 _md_plain을 거쳐 서식이 되지 않는다."""
     source = (ALT_DIR / "app.py").read_text(encoding="utf-8")
     assert _unescaped_exception_fields(source) == []
     assert _unescaped_exception_fields('st.error(f"원인: {exc}")') == [1], "검사기가 그대로 넣은 예외를 잡지 못한다"
+    assert _unescaped_exception_fields('def f(exc):\n    msg = str(exc)\n    st.error(f"원인: {msg}")\n') == [3]
+    assert _unescaped_exception_fields('def f(exc):\n    msg = str(exc)\n    st.error(f"원인: {_md_plain(msg)}")\n') == []
+    assert _unescaped_exception_fields('def f(exc):\n    st.error(f"원인: {_md_plain(str(exc))}")\n') == []
 
 
 # =============================================================================
@@ -820,9 +894,9 @@ def test_sec8_retryable_llm_failure_offers_retry_and_recovers(tmp_path, monkeypa
         assert not app.exception
         warnings = "\n".join(warning.value for warning in app.warning)
         assert llm_module.LLM_STATUS_MESSAGES[llm_module.LLM_STATUS_CONNECTION][0] in warnings
-        assert "details_llm_retry" in _button_keys(app)
+        assert "forecast_llm_retry" in _button_keys(app)
         calls_before = len(state.requests)  # outcomes가 비었으므로 다음 호출부터는 정상 응답
-        app.button(key="details_llm_retry").click().run()
+        app.button(key="forecast_llm_retry").click().run()
         assert not app.exception and len(state.requests) == calls_before + 2
         assert "상태: connection" not in "\n".join(warning.value for warning in app.warning)
         assert any("실제 Claude 응답" in caption.value for caption in app.caption)

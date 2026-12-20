@@ -168,7 +168,7 @@ def test_rp13_errors_and_display(tmp_path):
     view = backend.run_reports("2026Q4", "2026-12-03", tmp_path)
     assert os.stat(path).st_mtime_ns == mtime
     table = backend.reports_display_table(view["table"])
-    assert list(table.columns) == ["증권사", "발간일", "매출 추정(조 원)", "핵심 포인트", "원문"]
+    assert list(table.columns) == ["증권사", "발간일", "매출 예상(조 원)", "핵심 포인트", "원문"]
     assert table.loc[0, "원문"] == "https://example.com/a"
 
 
@@ -198,8 +198,8 @@ def test_x02_reports_with_export(ok_path, tmp_path):
     view = backend.run_reports("2026Q4", "2026-12-03", tmp_path, forecast_result=_forecast_result())
     assert view["export"]["mean_export_usd"] == pytest.approx(1.1896e14 / (120e12 / 18e9), rel=1e-6)
     table = backend.reports_display_table(view["table"], view["export"]["krw_per_export_usd"])
-    assert list(table.columns) == ["증권사", "발간일", "매출 추정(조 원)", "수출 환산(억 달러)", "핵심 포인트", "원문"]
-    assert table.loc[0, "수출 환산(억 달러)"] == f"{120.3e12 / (120e12 / 18e9) / 1e8:,.1f}"
+    assert list(table.columns) == ["증권사", "발간일", "매출 예상(조 원)", "필요한 수출(억 달러)", "핵심 포인트", "원문"]
+    assert table.loc[0, "필요한 수출(억 달러)"] == f"{120.3e12 / (120e12 / 18e9) / 1e8:,.1f}"
 
 
 def test_x03_comparison_table_and_highlights(ok_path, tmp_path):
@@ -212,12 +212,22 @@ def test_x03_comparison_table_and_highlights(ok_path, tmp_path):
     reports = backend.run_reports("2026Q4", "2026-12-03", tmp_path, forecast_result=result)
     consensus = backend.run_consensus({**result["forecast"], "lower_krw": 100e12, "upper_krw": 140e12}, "2026-12-03", tmp_path)
     table = backend.revenue_comparison_table(reports, consensus, result)
-    assert table["kind"].value_counts().to_dict() == {"증권사": 5, "컨센서스": 1, "알트 추정": 1}
+    assert table["kind"].value_counts().to_dict() == {
+        backend.KIND_BROKER: 5, backend.KIND_CONSENSUS: 1, backend.KIND_ALT: 1
+    }
+    assert not ({"매출 컨센서스", "알트 추정"} & (set(table["kind"]) | set(table["name"])))
     assert table["revenue_trillion"].is_monotonic_increasing
     items = backend.reports_highlights(reports, consensus, result)
     assert len(items) == 5 and items[0].startswith("증권사 5곳 평균 119.0조 원")
-    assert items[2].startswith("발간일 컨센서스 대비: 2건 중 2건 상회")  # 11-20 이후 발간분(A, B)만 비교
-    assert "갱신 확인 필요" in items[3]  # 컨센서스 기준일(11-20) < 최신 리포트(11-27)
+    assert items[1].startswith("증권사 예상치 차이(최고-최저): 평균의 ") and items[1].endswith("%")
+    assert "%p" not in items[1]
+    assert items[2].startswith("발간일 증권가 예상 평균 대비: 2건 중 2건 상회")  # 11-20 이후 발간분(A, B)만 비교
+    assert "증권가 예상 평균 기준일이 최신 리포트보다 이전" in items[3]  # 기준일(11-20) < 최신 리포트(11-27)
+    assert items[4].startswith("알트 예상 매출 120.0조 원") and items[4].endswith("리포트 범위 안")
+    low_items = backend.reports_highlights(reports, consensus, _forecast_result(estimate=100e12))
+    assert low_items[4].endswith("가장 낮은 리포트(113.5조 원)보다 낮음")
+    high_items = backend.reports_highlights(reports, consensus, _forecast_result(estimate=130e12))
+    assert high_items[4].endswith("가장 높은 리포트(124.0조 원)보다 높음")
 
 
 def test_x04_reports_vs_consensus_as_of(ok_path, tmp_path):
@@ -233,14 +243,15 @@ def test_x04_reports_vs_consensus_as_of(ok_path, tmp_path):
         "2026-12-03", tmp_path,
     )
     table = backend.reports_display_table(reports["table"], consensus_history=consensus["history"])
-    by_broker = dict(zip(table["증권사"], table["컨센 대비"]))
+    assert "발간일 증권가 예상(조 원)" in table.columns
+    by_broker = dict(zip(table["증권사"], table["증권가 예상 대비"]))
     assert by_broker["A증권"] == "+0.2%"   # 11-27 리포트 120.3 vs 11-25 컨센 120.0 (+0.25%)
     assert by_broker["C증권"] == "+24.0%"  # 11-19 리포트 124.0 vs 11-10 컨센 100.0
     assert by_broker["E증권"] == "-"       # 11-05 리포트: 그 전 컨센서스 없음
     timeline = backend.consensus_timeline_table(consensus, reports, None)
     # 예측 결과가 없으면 직전 분기 발표일을 몰라 분기 첫날(10-01)부터 as_of(12-03)까지. 마지막 값은 연장하지 않는다
-    assert timeline["kind"].value_counts().to_dict() == {"증권사": 5, "컨센서스": 2}
-    assert timeline.loc[timeline["kind"] == "컨센서스", "date"].max() == "2026-11-25"
+    assert timeline["kind"].value_counts().to_dict() == {backend.KIND_BROKER: 5, backend.KIND_CONSENSUS: 2}
+    assert timeline.loc[timeline["kind"] == backend.KIND_CONSENSUS, "date"].max() == "2026-11-25"
     assert timeline["date"].is_monotonic_increasing
 
 
@@ -314,10 +325,10 @@ def test_rp16_unchecked_rows_are_marked(multi_dir):
     view = backend.run_reports("2026Q3", "2026-10-27", multi_dir)
     assert view["unchecked"] == 1
     table = backend.reports_display_table(view["table"])
-    assert list(table.columns)[-1] == "확인"
-    assert dict(zip(table["증권사"], table["확인"])) == {"C증권": "확인 전", "B증권": "팀 확인", "A증권": "팀 확인"}
+    assert list(table.columns)[-1] == backend.REPORTS_CHECKED_COLUMN
+    assert dict(zip(table["증권사"], table[backend.REPORTS_CHECKED_COLUMN])) == {"C증권": "확인 전", "B증권": "팀 확인", "A증권": "팀 확인"}
     checked = backend.run_reports("2025Q4", "2026-12-31", multi_dir)
-    assert checked["unchecked"] == 0 and "확인" not in backend.reports_display_table(checked["table"]).columns
+    assert checked["unchecked"] == 0 and backend.REPORTS_CHECKED_COLUMN not in backend.reports_display_table(checked["table"]).columns
 
 
 @pytest.mark.parametrize(
@@ -338,7 +349,7 @@ def test_rp17_check_report_estimates(estimates, previous, consensus, expected):
 
 
 def test_rp18_checks_in_display(multi_dir, tmp_path):
-    """직전 분기 실적과 발간일 컨센서스로 점검하고, 확인할 점이 있을 때만 '점검' 열을 더한다."""
+    """직전 분기 실적과 발간일 컨센서스로 점검하고, 확인할 점이 있을 때만 유의 사항(REPORTS_NOTE_COLUMN) 열을 더한다."""
     _write(
         multi_dir / "consensus.csv",
         "quarter,consensus_date,consensus_revenue_krw,source,source_url,recorded_by,checked_by\n"
@@ -353,10 +364,10 @@ def test_rp18_checks_in_display(multi_dir, tmp_path):
     assert by_broker["C증권"] == ["직전 분기 실적의 3.15배", "발간일 컨센서스 대비 +155.1%", "증권사 중앙값 대비 +147.5%"]
     assert by_broker["A증권"] == [] and by_broker["B증권"] == []
     table = backend.reports_display_table(view["table"], consensus_history=consensus["history"], checks=checks)
-    assert table.columns.get_loc("점검") == table.columns.get_loc("핵심 포인트") - 1
-    assert dict(zip(table["증권사"], table["점검"]))["A증권"] == "-"
+    assert table.columns.get_loc(backend.REPORTS_NOTE_COLUMN) == table.columns.get_loc("핵심 포인트") - 1
+    assert dict(zip(table["증권사"], table[backend.REPORTS_NOTE_COLUMN]))["A증권"] == "-"
     clean = backend.run_reports("2025Q4", "2026-12-31", multi_dir)
-    assert "점검" not in backend.reports_display_table(clean["table"], checks=backend.reports_checks(clean, None, None)).columns
+    assert backend.REPORTS_NOTE_COLUMN not in backend.reports_display_table(clean["table"], checks=backend.reports_checks(clean, None, None)).columns
 
 
 def test_rp19_highlights_for_announced_quarter(multi_dir):
@@ -366,8 +377,8 @@ def test_rp19_highlights_for_announced_quarter(multi_dir):
     items = backend.reports_highlights(view, None, result)
     assert items[0] == "증권사 3곳 평균 150.0조 원, 최고 C증권 250.0조 원, 최저 B증권 99.0조 원"
     assert any(item.startswith("실적 104.6조 원 대비 리포트 평균 오차 +43.4%") and "2026-10-27" in item for item in items)
-    assert any(item.startswith("숫자 점검 필요 1건: C증권") for item in items)
-    assert items[-1] == "원문 대조 전 리포트 1건 포함 (checked_by 확인필요)"
+    assert any(item.startswith("다른 증권사와 차이가 큰 예상 1건: C증권") and f"'{backend.REPORTS_NOTE_COLUMN}'" in item for item in items)
+    assert items[-1] == "추가 확인 예정 리포트 1건 포함 (원문 최종 확인 진행 중)"
     assert all("·" not in item for item in items)
 
 

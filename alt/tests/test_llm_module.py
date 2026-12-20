@@ -86,7 +86,7 @@ def test_timeout_every_time_stops_after_max_attempts(fake_api):
     assert detail["llm_status"] == "timeout"
     assert detail["retryable"] is True
     assert detail["used_fallback"] is True
-    assert detail["brief"].startswith("2026Q4 예상 매출")  # 문장 틀로 대체 (개조식)
+    assert detail["brief"].startswith("2026년 4분기 예상 매출")  # 문장 틀로 대체 (개조식)
     assert fake_api["calls"] == llm_module.CLAUDE_MAX_ATTEMPTS
 
 
@@ -533,7 +533,7 @@ def test_bf01_build_brief_facts_formats_all_nine_values():
 
     assert len(facts) == 9
     assert facts == {
-        "quarter": "2026Q4",
+        "quarter": "2026년 4분기",
         "estimate": "26.1조 원",
         "range": "24.4~27.8조 원",
         "qoq": "+16.5%",
@@ -547,9 +547,14 @@ def test_bf01_build_brief_facts_formats_all_nine_values():
 
 def test_bf02_build_brief_facts_normalizes_missing_and_negative_zero():
     facts = llm_module.build_brief_facts(
-        {"quarter": "2026Q4", "qoq_change_pct": -0.0, "months_available": True}, {}, {}
+        {"quarter": "2026Q4", "qoq_change_pct": -0.0, "months_available": True},
+        {},
+        {"status": "판단불가"},
     )
 
+    assert facts["quarter"] == "2026년 4분기"
     assert facts["estimate"] == "확인 불가"
     assert facts["qoq"] == "+0.0%"
     assert facts["months"] == "확인 불가"
+    assert facts["consistency"] == "판단 불가"
+    assert all("·" not in tpl and "—" not in tpl for tpl in llm_module.BRIEF_TEMPLATES)

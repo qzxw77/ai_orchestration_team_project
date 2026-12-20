@@ -605,8 +605,9 @@ def test_rg24_display_formatters_and_tables_handle_inf_and_bool(bad_value):
         ]
     )
     shown_hist = backend.history_display_table(history)
-    assert shown_hist.loc[0, "예상 매출(조 원)"] == "-"
-    assert shown_hist.loc[0, "직전 분기 대비"] == "-"
+    assert shown_hist.loc[0, "알트 예상 매출(조 원)"] == "-"
+    assert shown_hist.loc[0, "지난 분기 대비"] == "-"
+    assert shown_hist.loc[0, "상태"] == "예측 완료"
 
     reports_view = {
         "table": pd.DataFrame(
@@ -707,13 +708,13 @@ def test_rg29_reports_display_table_guards_bad_factor_and_mismatched_checks():
     )
     for bad_factor in (True, math.inf, math.nan, 0, -100):
         shown = backend.reports_display_table(table, krw_per_export_usd=bad_factor)
-        assert "수출 환산(억 달러)" not in shown.columns
+        assert "필요한 수출(억 달러)" not in shown.columns
     shown_mismatch = backend.reports_display_table(table, checks=[["직전 분기 실적의 2.50배"]])
-    assert "점검" not in shown_mismatch.columns and len(shown_mismatch) == 2
+    assert backend.REPORTS_NOTE_COLUMN not in shown_mismatch.columns and len(shown_mismatch) == 2
 
 
 def test_rg30_reports_highlights_zero_mean_gap_text():
-    """발간일 컨센서스 대비 평균 차이가 정확히 0이면 '낮은 쪽'이 아니라 '컨센서스와 같은 수준'으로 표기한다."""
+    """발간일 증권가 예상 평균 대비 평균 차이가 정확히 0이면 '낮은 쪽'이 아니라 '증권가 예상 평균과 같은 수준'으로 표기한다."""
     table = pd.DataFrame(
         [
             {
@@ -739,7 +740,7 @@ def test_rg30_reports_highlights_zero_mean_gap_text():
         "consensus": {"status": "ok", "consensus_date": "2026-11-20", "consensus_revenue_krw": 120e12},
     }
     items = backend.reports_highlights(reports_view, consensus_view, None)
-    assert any("평균 +0.0% → 증권사 최신 추정이 컨센서스와 같은 수준" in item for item in items)
+    assert any("평균 +0.0% → 증권사 최신 예상이 증권가 예상 평균과 같은 수준" in item for item in items)
     assert not any("낮은 쪽" in item for item in items)
 
 

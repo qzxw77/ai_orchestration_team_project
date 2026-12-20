@@ -6,6 +6,7 @@ backend는 가져올 때 data 폴더를 정하므로, 실행 동안만 backend�
 """
 
 import ast
+import json
 import re
 import shutil
 import sys
@@ -30,7 +31,16 @@ MULTI_ROWS = (
 
 
 def _run_app(
-    tmp_path, monkeypatch, reports_text=None, quarter=None, upload=None, remove=(), patch="", actions=None
+    tmp_path,
+    monkeypatch,
+    reports_text=None,
+    actuals_text=None,
+    quarter=None,
+    upload=None,
+    remove=(),
+    patch="",
+    actions=None,
+    capture_charts=False,
 ):
     from streamlit.testing.v1 import AppTest
 
@@ -43,10 +53,16 @@ def _run_app(
         (data / name).unlink()
     if reports_text is not None:
         (data / "reports.csv").write_text(reports_text, encoding="utf-8")
+    if actuals_text is not None:
+        (data / "actuals.csv").write_text(actuals_text, encoding="utf-8")
     upload = Path(upload) if upload is not None else SAMPLE_UPLOAD
+    tab_control = tmp_path / "tab_upload_path.txt"
+    chart_log = tmp_path / "chart_specs.json"
     wrapper = tmp_path / "app_wrapper.py"
     wrapper.write_text(textwrap.dedent(f"""
         import io
+        import json
+        import os
         import sys
 
         sys.path.insert(0, {str(ALT_DIR)!r})
@@ -62,7 +78,42 @@ def _run_app(
 
         exec(compile({patch!r}, "<test-app-patch>", "exec"))
         _content = open({str(upload)!r}, "rb").read()
-        st.file_uploader = lambda *args, **kwargs: _Upload({upload.name!r}, _content)
+        _tab_control = {str(tab_control)!r}
+
+        def _fake_file_uploader(*args, **kwargs):
+            if kwargs.get("key") == "upload_file_tab":
+                if not os.path.exists(_tab_control):
+                    return None
+                raw_path = open(_tab_control, encoding="utf-8").read().strip()
+                if not raw_path:
+                    return None
+                return _Upload(os.path.basename(raw_path), open(raw_path, "rb").read())
+            return _Upload({upload.name!r}, _content)
+
+        st.file_uploader = _fake_file_uploader
+        # 실제 브라우저처럼 시작 화면 업로더 값이 실행 전에 session_state에 들어 있게 한다 (load_upload 선처리 경로)
+        if "upload_file" not in st.session_state:
+            st.session_state["upload_file"] = _Upload({upload.name!r}, _content)
+        if {bool(capture_charts)!r}:
+            _chart_log = {str(chart_log)!r}
+            # AppTest는 Rerun마다 이 감싸개를 다시 실행하므로 원래 함수를 한 번만 잡아 둔다
+            # (st.altair_chart를 그대로 잡으면 이전 실행의 기록 함수가 겹겹이 이어져 이전 차트가 파일에 함께 남는다)
+            if not hasattr(st, "_alt_test_real_altair_chart"):
+                st._alt_test_real_altair_chart = st.altair_chart
+            _real_altair_chart = st._alt_test_real_altair_chart
+            _recorded_charts = []
+
+            def _recording_altair_chart(spec, *args, **kwargs):
+                if hasattr(spec, "to_dict"):
+                    _recorded_charts.append(spec.to_dict())
+                elif isinstance(spec, dict):
+                    _recorded_charts.append(spec)
+                with open(_chart_log, "w", encoding="utf-8") as _fp:
+                    json.dump(_recorded_charts, _fp, ensure_ascii=False)
+                return _real_altair_chart(spec, *args, **kwargs)
+
+            st.altair_chart = _recording_altair_chart
+        __file__ = {str(ALT_DIR / "app.py")!r}  # app.py가 samples/ 경로를 __file__ 기준으로 찾는다
         exec(compile(open({str(ALT_DIR / "app.py")!r}, encoding="utf-8").read(), "app.py", "exec"))
     """), encoding="utf-8")
     monkeypatch.setenv("ALT_DATA_DIR", str(data))
@@ -81,6 +132,10 @@ def _run_app(
         for name in [name for name in sys.modules if name == "backend" or name.startswith("hynix_nowcast")]:
             del sys.modules[name]
         sys.modules.update(saved)
+        import streamlit as st  # 감싸개가 바꾼 st.altair_chart를 다음 테스트 전에 되돌린다
+
+        if hasattr(st, "_alt_test_real_altair_chart"):
+            st.altair_chart = st._alt_test_real_altair_chart
     return app
 
 
@@ -105,16 +160,47 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
     q4_pending = any(line.rsplit(",", 1)[-1] == "확인필요" for line in q4_rows)
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
-    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= {header.value for header in app.subheader}
+    subheaders = {header.value for header in app.subheader}
+    assert subheaders == {"SK하이닉스 2026년 4분기 분석 결과 한눈에 보기"}
+    markdowns = "\n".join(block.value for block in app.markdown)
+    for heading in (
+        "#### 증권가 예상 평균과 비교",
+        "#### 증권사 최신 리포트와 알트 예상 비교",
+        "#### 자료 반영 결과와 월별 수출 (이천시, 청주시)",
+        "#### 분석할 수출 자료 바꾸기",
+    ):
+        assert heading in markdowns
+    assert "반영 시점:" not in markdowns and "예상 범위가 넓음" not in markdowns
     records = _dataframe_with(app, "기준일")
     assert len(records) == 16 and records["기준일"].iloc[0] == "2026-10-28"
     captions = "\n".join(caption.value for caption in app.caption)
+    assert "첫 사례" not in captions and "다른 기업 확장 가능" not in captions
+    assert "깜짝 실적" not in captions and "서프라이즈" not in captions
     assert "증권가 예상 자료는 2026-11-18까지 반영" in captions and f"최신 예상 {n}건" in captions
+    warnings = "\n".join(item.value for item in app.warning)
+    assert "**분석 참고 (주의):** 불확실성이 크므로 단독 판단보다 보조 참고용" in warnings
+    assert "한계" not in warnings
+    assert "**과거 판정 적중률:" in warnings and "단순 기준('예상 수준' 고정)" in warnings
+    sidebar_md = [_shown([item]) for item in app.sidebar.markdown]
+    sidebar_text = "\n".join(sidebar_md + [caption.value for caption in app.sidebar.caption])
+    assert "첫 사례" not in sidebar_text and "다른 기업 확장 가능" not in sidebar_text
+    assert "서프라이즈" not in sidebar_text and "MAPE" not in sidebar_text and "(함의 수출)" not in sidebar_text
+    assert [item.key for item in app.sidebar.selectbox] == ["forecast_quarter"]
+    assert [item.key for item in app.sidebar.button] == ["forecast_refresh"]
+    idx_glossary = next(i for i, text in enumerate(sidebar_md) if "증권가 예상 평균" in text)
+    idx_target = next(i for i, text in enumerate(sidebar_md) if "분석 대상 및 활용 데이터" in text)
+    idx_current = next(i for i, text in enumerate(sidebar_md) if "- 현재 자료: exports_normal.csv" in text)
+    idx_source = next(i for i, text in enumerate(sidebar_md) if "자료 출처" in text)
+    assert idx_glossary < idx_target < idx_current < idx_source
     reports = _dataframe_with(app, "핵심 포인트")
     assert len(reports) == n
     assert ("확인" in reports.columns) == q4_pending  # 저장소 리포트는 모두 원문 대조 완료면 열 없음
     metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["리포트"] == f"{n}건" and metrics["판정 결과"] in {"예상보다 높음", "예상 수준", "예상보다 낮음"}
+    assert metrics["리포트"] == f"{n}건"
+    assert metrics["반영된 수출"] == "2 / 3개월"
+    verdict_metrics = [metric.value for metric in app.metric if metric.label == "증권가 예상 대비"]
+    assert len(verdict_metrics) == 2 and set(verdict_metrics) <= {"예상보다 높음", "예상 수준", "예상보다 낮음"}
+    assert "판정 결과" not in metrics
     keys = [button.key for button in list(app.button) + list(app.sidebar.button)]
     assert "reports_collect_now" not in keys  # 자동 수집 버튼 없음 (수기 정리 방식)
 
@@ -129,46 +215,39 @@ def test_ap02_past_quarter_with_uploaded_rows(tmp_path, monkeypatch):
     captions = "\n".join(caption.value for caption in app.caption)
     assert "실적 발표(2026-10-28) 전날 2026-10-27까지 발간된 리포트 (발표 뒤 발간 1건 제외)" in captions
     table = _dataframe_with(app, "핵심 포인트")
-    assert len(table) == 3 and "점검" in table.columns
+    assert len(table) == 3 and backend.REPORTS_NOTE_COLUMN in table.columns
     markdown = "\n".join(block.value for block in app.markdown)
     assert "실적 104.6조 원 대비 리포트 평균 오차" in markdown and "다른 증권사와 차이가 큰 예상 1건: C증권" in markdown
 
 
-def test_e2e06_announced_verdicts_and_insufficient_history_in_screen(tmp_path, monkeypatch):
+def test_e2e06_announced_verdicts_and_forecastable_quarter_options(tmp_path, monkeypatch):
     observed = {}
 
     def select_quarters(app):
+        observed["options"] = list(app.sidebar.selectbox(key="forecast_quarter").options)
         for quarter in ("2026Q3", "2026Q1", "2025Q2"):
             app.sidebar.selectbox(key="forecast_quarter").set_value(quarter).run()
             observed[quarter] = {metric.label: metric.value for metric in app.metric}
-        app.sidebar.selectbox(key="forecast_quarter").set_value("2024Q1").run()
-        observed["2024Q1"] = {
-            "warnings": "\n".join(item.value for item in app.warning),
-            "markdown": "\n".join(item.value for item in app.markdown),
-            "subheaders": {item.value for item in app.subheader},
-            "brief_shown_for_2026Q3": any("AI 핵심 요약 브리프 (2026년 3분기)" in item.value for item in app.markdown),
-        }
         app.sidebar.selectbox(key="forecast_quarter").set_value("2026Q4").run()
         observed["2026Q4"] = {metric.label: metric.value for metric in app.metric}
 
     app = _run_app(tmp_path, monkeypatch, quarter="2026Q3", actions=select_quarters)
 
     assert not app.exception
-    # 상단 요약 카드 '증권가 예상 대비'는 화면 판정(괄호 안 내부 판정), 탭 ① '판정 결과'는 화면 판정만
+    assert len(observed["options"]) == 8
+    # AppTest의 options는 format_func(quarter_text)를 거친 화면 글자다
+    assert observed["options"][0] == "2026년 4분기" and observed["options"][-1] == "2025년 1분기"
+    assert not any(label.startswith("2024년") for label in observed["options"])
+    # 상단 요약 카드와 탭 ① 모두 괄호 없는 '증권가 예상 대비'로 통일
     assert observed["2026Q3"]["알트 예상 매출"] == "104.4조 원"
-    assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준 (부합)"
-    assert observed["2026Q3"]["판정 결과"] == "예상 수준"
+    assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준"
+    assert observed["2026Q3"]["반영된 수출"] == "3 / 3개월"
     assert observed["2026Q1"]["알트 예상 매출"] == "41.5조 원"
-    assert observed["2026Q1"]["증권가 예상 대비"] == "예상보다 낮음 (하회)"
-    assert observed["2026Q1"]["판정 결과"] == "예상보다 낮음"
+    assert observed["2026Q1"]["증권가 예상 대비"] == "예상보다 낮음"
     assert observed["2025Q2"]["알트 예상 매출"] == "25.6조 원"
-    assert observed["2025Q2"]["증권가 예상 대비"] == "예상보다 높음 (상회)"
-    assert observed["2025Q2"]["판정 결과"] == "예상보다 높음"
-    assert "2024년 1분기 매출 예상 불가" in observed["2024Q1"]["warnings"]
-    assert "AI 핵심 요약 브리프 (2024년 1분기)" not in observed["2024Q1"]["markdown"]
-    assert not observed["2024Q1"]["brief_shown_for_2026Q3"]  # 앞 분기 브리프가 남아 있지 않음
-    assert "증권사 리포트 종합" in observed["2024Q1"]["subheaders"]
+    assert observed["2025Q2"]["증권가 예상 대비"] == "예상보다 높음"
     assert observed["2026Q4"]["알트 예상 매출"] == "131.7조 원"
+    assert observed["2026Q4"]["반영된 수출"] == "2 / 3개월"
 
 
 def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
@@ -179,27 +258,64 @@ def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
     shown = re.sub(r"\\(.)", r"\1", errors)  # 예외 문장은 _md_plain으로 이스케이프되므로 화면에 보이는 글자로 비교한다
     assert "리포트 자료 읽기 실패" in errors and "허용되지 않은 열: 목표주가" in shown
     assert "확인할 곳: data/reports.csv" in shown
-    assert "판정 결과" in {metric.label for metric in app.metric}
+    assert "증권가 예상 대비" in {metric.label for metric in app.metric}
     assert len(_dataframe_with(app, "기준일")) == 16
 
 
 def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monkeypatch):
+    # 1) 시작 화면 오류: 저장하지 않고 멈춤
     app = _run_app(tmp_path, monkeypatch, upload=ALT_DIR / "samples" / "exports_missing_column.csv")
 
     assert not app.exception
     errors = _shown(app.error)
     assert "exports_missing_column.csv 처리 실패" in errors
     assert "필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요" in errors
+    assert "이 파일에서 읽은 열:" in errors
     assert "export_usd" not in errors  # 내부 열 이름은 화면에 나오지 않음
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not any("분석 결과 한눈에 보기" in header.value for header in app.subheader)  # 아래 구역을 그리지 않고 멈춤
+    start_sidebar = _shown(app.sidebar.markdown)
+    assert "분석 대상 및 활용 데이터" in start_sidebar and "자료 출처" in start_sidebar
+    assert "현재 자료:" not in start_sidebar and list(app.sidebar.selectbox) == []
     assert not (tmp_path / "data" / "exports.csv").exists()
+
+    # 2) 데이터 로드 뒤 ⑤ 탭 교체 실패: st.stop 없이 탭 안 오류만 보이고 기존 요약·①~④ 탭·exports.csv 유지
+    tab_dir = tmp_path / "tab_replace"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_with_missing_col(app):
+        exports_path = tab_dir / "data" / "exports.csv"
+        observed["before_bytes"] = exports_path.read_bytes()
+        observed["before_metrics"] = {metric.label: metric.value for metric in app.metric}
+        (tab_dir / "tab_upload_path.txt").write_text(
+            str(ALT_DIR / "samples" / "exports_missing_column.csv"), encoding="utf-8"
+        )
+        app.run()
+        observed["after_bytes"] = exports_path.read_bytes()
+        observed["after_metrics"] = {metric.label: metric.value for metric in app.metric}
+        observed["errors"] = _shown(app.error)
+        observed["markdowns"] = "\n".join(block.value for block in app.markdown)
+        observed["tab_labels"] = [str(tab.label) for tab in app.tabs]
+        observed["sidebar_buttons"] = [button.key for button in app.sidebar.button]
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_with_missing_col)
+    assert not app_tab.exception
+    assert "exports_missing_column.csv 처리 실패" in observed["errors"]
+    assert "필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요" in observed["errors"]
+    assert "export_usd" not in observed["errors"]
+    assert observed["after_metrics"]["알트 예상 매출"] == observed["before_metrics"]["알트 예상 매출"] == "131.7조 원"
+    assert "#### 증권가 예상 평균과 비교" in observed["markdowns"]
+    assert "#### 증권사 최신 리포트와 알트 예상 비교" in observed["markdowns"]
+    assert "⑤ 데이터 업로드" in observed["tab_labels"]
+    assert "upload_sample_sidebar" not in observed["sidebar_buttons"]
+    assert observed["after_bytes"] == observed["before_bytes"]
 
 
 @pytest.mark.parametrize(
     "kind,expected",
     [
-        ("large", "용량 초과 (5.5MB, 상한 5MB)"),
+        ("large", "용량 초과: 5.5MB (상한 5MB)"),
         ("empty", "빈 파일:"),
         ("xlsx", "인코딩 오류:"),
     ],
@@ -252,6 +368,7 @@ def test_ap06_upload_size_and_encoding_errors_are_user_facing(tmp_path, monkeypa
                 "<sheetData/></worksheet>",
             )
 
+    # 1) 시작 화면 오류
     app = _run_app(tmp_path, monkeypatch, upload=upload)
 
     assert not app.exception
@@ -259,17 +376,59 @@ def test_ap06_upload_size_and_encoding_errors_are_user_facing(tmp_path, monkeypa
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not (tmp_path / "data" / "exports.csv").exists()
 
+    # 2) ⑤ 탭 교체 실패: 기존 요약·exports.csv·③ 탭 슬라이더(18개월) 유지
+    tab_dir = tmp_path / f"tab_{kind}"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_bad(app):
+        exports_path = tab_dir / "data" / "exports.csv"
+        app.slider(key="exports_months").set_value(18).run()
+        observed["before_bytes"] = exports_path.read_bytes()
+        (tab_dir / "tab_upload_path.txt").write_text(str(upload), encoding="utf-8")
+        app.run()
+        observed["after_bytes"] = exports_path.read_bytes()
+        observed["errors"] = _shown(app.error)
+        observed["metrics"] = {metric.label: metric.value for metric in app.metric}
+        observed["months"] = app.slider(key="exports_months").value
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_bad)
+    assert not app_tab.exception
+    assert expected in observed["errors"]
+    assert observed["metrics"]["알트 예상 매출"] == "131.7조 원"
+    assert observed["after_bytes"] == observed["before_bytes"]
+    assert observed["months"] == 18
+
 
 def test_ap07_header_only_upload_shows_warning_and_keeps_app_running(tmp_path, monkeypatch):
     header_only = tmp_path / "header_only.csv"
     header_only.write_text(SAMPLE_UPLOAD.read_text(encoding="utf-8-sig").splitlines()[0] + "\n", encoding="utf-8")
 
+    # 1) 시작 화면 업로드
     app = _run_app(tmp_path, monkeypatch, upload=header_only)
 
     assert not app.exception
     assert "새로 반영된 자료 없음" in "\n".join(item.value for item in app.warning)
     assert "2026년 4분기 매출 예상 불가" in "\n".join(item.value for item in app.warning)
-    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= {header.value for header in app.subheader}
+    markdowns = "\n".join(block.value for block in app.markdown)
+    assert "#### 증권가 예상 평균과 비교" in markdowns and "#### 증권사 최신 리포트와 알트 예상 비교" in markdowns
+    assert "⑤ 데이터 업로드" in [str(tab.label) for tab in app.tabs]
+
+    # 2) 데이터 로드 뒤 ⑤ 탭에서 header_only로 교체: 경고 후 저장된 자료로 분석 유지
+    tab_dir = tmp_path / "tab_header"
+    tab_dir.mkdir()
+    observed = {}
+
+    def replace_header_only(app):
+        (tab_dir / "tab_upload_path.txt").write_text(str(header_only), encoding="utf-8")
+        app.run()
+        observed["warnings"] = "\n".join(item.value for item in app.warning)
+        observed["metrics"] = {metric.label: metric.value for metric in app.metric}
+
+    app_tab = _run_app(tab_dir, monkeypatch, actions=replace_header_only)
+    assert not app_tab.exception
+    assert "새로 반영된 자료 없음" in observed["warnings"]
+    assert observed["metrics"]["알트 예상 매출"] == "131.7조 원"
 
 
 def test_e2e09_cp949_upload_keeps_korean_values_in_original_table(tmp_path, monkeypatch):
@@ -279,13 +438,25 @@ def test_e2e09_cp949_upload_keeps_korean_values_in_original_table(tmp_path, monk
     upload = tmp_path / "exports_cp949.csv"
     raw.to_csv(upload, index=False, encoding="cp949")
 
-    app = _run_app(tmp_path, monkeypatch, upload=upload)
+    observed = {}
+
+    def switch_to_sample_and_back(app):
+        observed["cp949_md"] = _shown(app.markdown)
+        observed["cp949_raw"] = _dataframe_with(app, "korePrlstNm")
+        # ⑤ 탭 업로더에 cp949 파일이 남아 있는 상태에서 예시 데이터 버튼을 눌러도 덮어쓰이지 않아야 한다
+        (tmp_path / "tab_upload_path.txt").write_text(str(upload), encoding="utf-8")
+        app.run()
+        app.button(key="upload_sample_tab").click().run()
+        observed["sample_md"] = _shown(app.markdown)
+
+    app = _run_app(tmp_path, monkeypatch, upload=upload, actions=switch_to_sample_and_back)
 
     assert not app.exception
-    assert "전체 981행 중 분석에 쓴 행 70행" in _shown(app.caption)
-    original = _dataframe_with(app, "korePrlstNm")
-    assert "경기도 이천시" in set(original["sggNm"])
-    assert "메모리" in set(original["korePrlstNm"])
+    assert "전체 981행 중 분석에 쓴 행 70행" in observed["cp949_md"]
+    assert "현재 자료: exports_cp949.csv" in observed["cp949_md"]
+    assert "경기도 이천시" in set(observed["cp949_raw"]["sggNm"])
+    assert "메모리" in set(observed["cp949_raw"]["korePrlstNm"])
+    assert "현재 자료: exports_normal.csv (예시 데이터)" in observed["sample_md"]
 
 
 def test_ap08_missing_actuals_shows_forecast_error_and_other_sections(tmp_path, monkeypatch):
@@ -297,15 +468,22 @@ def test_ap08_missing_actuals_shows_forecast_error_and_other_sections(tmp_path, 
     infos = "\n".join(item.value for item in app.info)
     assert "매출 예측 결과 없음 → 증권가 예상과 비교 불가" in infos
     assert "매출 예측 결과 없음 → 분기별 집계와 예측 기록은 표시 불가" in infos
-    assert "증권가 예상 평균과 비교" in {header.value for header in app.subheader}
+    assert "#### 증권가 예상 평균과 비교" in "\n".join(block.value for block in app.markdown)
     assert all(str(tmp_path) not in item.value for item in app.error)
 
 
 def test_ap09_insufficient_history_keeps_exports_and_hides_brief(tmp_path, monkeypatch):
-    app = _run_app(tmp_path, monkeypatch, quarter="2024Q1")
+    """actuals.csv가 3개 분기뿐이면 예측 가능 분기 0개 -> 전체 목록 폴백과 insufficient_history 안내를 확인한다."""
+    actuals_lines = (ALT_DIR / "data" / "actuals.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    short_actuals = "".join(actuals_lines[:4])
+    app = _run_app(tmp_path, monkeypatch, actuals_text=short_actuals, quarter="2024Q1")
 
     assert not app.exception
-    assert "2024년 1분기 매출 예상 불가" in "\n".join(item.value for item in app.warning)
+    options = list(app.sidebar.selectbox(key="forecast_quarter").options)
+    assert len(options) == 12 and "2024년 1분기" in options  # 화면 글자(quarter_text)로 비교
+    warnings = "\n".join(item.value for item in app.warning)
+    assert "2024년 1분기 매출 예상 불가" in warnings
+    assert "비교할 과거 실적 4개 분기 미만" in warnings
     assert not any("AI 핵심 요약 브리프" in item.value for item in app.markdown)
     assert any("올린 원본 CSV" in str(tab.label) for tab in app.tabs)
 
@@ -327,7 +505,7 @@ if not hasattr(_lm, "_test_calls"):
 
     def retry(app):
         observed["before"] = "\n".join(item.value for item in app.warning)
-        app.button(key="details_llm_retry").click().run()
+        app.button(key="forecast_llm_retry").click().run()
         observed["after"] = "\n".join(item.value for item in app.warning)
 
     app = _run_app(tmp_path, monkeypatch, patch=patch, actions=retry)
@@ -511,3 +689,90 @@ def test_ap04b_modules_do_not_import_each_other(module):
         elif isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
     assert not any("hynix_nowcast" in name for name in imported)
+
+
+def _walk_json(obj):
+    if isinstance(obj, dict):
+        yield obj
+        for value in obj.values():
+            yield from _walk_json(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _walk_json(item)
+
+
+def _read_chart_specs(tmp_path) -> list[dict]:
+    return json.loads((tmp_path / "chart_specs.json").read_text(encoding="utf-8"))
+
+
+def _find_chart(specs: list[dict], needle: str) -> dict:
+    matches = [spec for spec in specs if needle in json.dumps(spec, ensure_ascii=False)]
+    assert matches, f"{needle!r}가 포함된 차트 사양 없음"
+    return matches[0]
+
+
+def test_ap12_consensus_band_chart_has_no_legend_and_direct_labels(tmp_path, monkeypatch):
+    """C4-1t/C4-1 (issue #36): 범위 막대 사양에 범례가 없고(중복 범례 제거), 직접 라벨과 X축 domain을 명시한다."""
+    app = _run_app(tmp_path, monkeypatch, capture_charts=True)
+    assert not app.exception
+    specs = _read_chart_specs(tmp_path)
+    band_spec = _find_chart(specs, '"field": "value_label"')
+    assert '"title": "매출 (조 원)"' in json.dumps(band_spec, ensure_ascii=False)
+
+    # 어떤 레이어에도 범례(legend)나 shape 인코딩이 없어야 한다
+    for node in _walk_json(band_spec):
+        assert node.get("legend") in (None, False), f"범위 막대에 범례가 남아 있음: {node}"
+        assert "shape" not in node, f"범위 막대에 shape 인코딩이 남아 있음: {node}"
+    band_text = json.dumps(band_spec, ensure_ascii=False)
+    assert "알트 예상 매출" in band_text and "증권가 예상 평균" in band_text
+    assert "domain" in band_text
+    assert any("**알트 예상 범위:**" in block.value for block in app.markdown)
+    # Streamlit(width="stretch")은 height를 X축까지 포함한 전체 높이로 맞춘다. 105면 점 위 수치가 잘리므로 150 이상
+    assert band_spec.get("height", 0) >= 150
+    assert '"tickCount": 6' in band_text  # X축 눈금이 2조 원 간격 25개로 촘촘해지지 않게
+
+
+def test_ap13_charts_fix_zoom_region_colors_internal_names_and_checkbox(tmp_path, monkeypatch):
+    """C4-2t/C4-2 (issue #36): 과거 검증 확대 제거, 수출 지역 색 분리, 내부 이름 미노출, 체크박스 동작."""
+    observed = {}
+
+    def toggle_labels(app):
+        observed["specs_default"] = _read_chart_specs(tmp_path)
+        cb = app.checkbox(key="consensus_show_labels")
+        observed["default_checked"] = cb.value
+        cb.set_value(True).run()
+        observed["specs_labeled"] = _read_chart_specs(tmp_path)
+
+    app = _run_app(tmp_path, monkeypatch, actions=toggle_labels, capture_charts=True)
+    assert not app.exception
+    assert observed["default_checked"] is False
+    specs = observed["specs_default"]
+    assert len(specs) == 5
+
+    # 1) 과거 검증 차트에 확대 params가 없고(.interactive() 삭제), 분기 축 라벨은 가로(labelAngle=0)
+    track_spec = _find_chart(specs, '"field": "stage_label"')
+    assert not any("params" in node and node["params"] for node in _walk_json(track_spec))
+    assert '"labelAngle": 0' in json.dumps(track_spec, ensure_ascii=False)
+
+    # 2) 수출 차트 지역 색이 알트(#2563EB), 증권가(#D97706) 색과 겹치지 않는다
+    exports_spec = _find_chart(specs, '"field": "region"')
+    color_ranges = [
+        node["scale"]["range"]
+        for node in _walk_json(exports_spec)
+        if isinstance(node.get("scale"), dict) and isinstance(node["scale"].get("range"), list)
+    ]
+    assert color_ranges
+    used_colors = {c.upper() for rng in color_ranges for c in rng if isinstance(c, str)}
+    assert used_colors == {"#0F766E", "#7C3AED"}
+    assert "#2563EB" not in used_colors and "#D97706" not in used_colors
+    assert '"labelAngle": -45' in json.dumps(exports_spec, ensure_ascii=False)
+
+    # 3) 모든 차트 사양에 내부 이름('매출 컨센서스', '알트 추정', 'FQ1', '사후 재계산')이 없다
+    all_specs_text = json.dumps(specs, ensure_ascii=False)
+    for forbidden in ("매출 컨센서스", "알트 추정", "FQ1", "사후 재계산"):
+        assert forbidden not in all_specs_text, f"차트 사양에 내부 이름 {forbidden!r} 잔존"
+
+    # 4) 추이 그래프 체크박스(consensus_show_labels)를 켜면 주요 증권사 라벨 레이어가 추가된다
+    timeline_default = _find_chart(observed["specs_default"], '"interpolate": "step-after"')
+    timeline_labeled = _find_chart(observed["specs_labeled"], '"interpolate": "step-after"')
+    assert len(timeline_labeled["layer"]) == len(timeline_default["layer"]) + 1

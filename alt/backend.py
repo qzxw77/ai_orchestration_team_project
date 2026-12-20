@@ -11,10 +11,10 @@
 필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY, data/actuals.csv. 실제 LLM은 USE_MOCK=false와 ANTHROPIC_API_KEY가 있어야 쓴다 (기본은 mock).
 아래 단계 함수는 화면에 출력하지 않고 결과만 돌려주므로 Streamlit app.py가 `import backend`로 그대로 불러 쓴다.
     refresh_data, check_api, run_forecast, read_exports, read_uploaded_csv, import_exports,
-    exports_chart_table, list_target_quarters, default_target_quarter
-    quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
+    exports_chart_table, list_target_quarters, default_target_quarter, quarter_reflected_months_text
+    quarter_text, quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
     run_consensus, quarter_track_table, track_summary, consensus_window, consensus_window_history,
-    consensus_timeline_table, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
+    consensus_timeline_table, timeline_chart_meta, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
     run_reports, reports_checks, export_conversion, export_text, reports_display_table, revenue_comparison_table,
     reports_highlights, check_reports (리포트 종합: 팀이 정리해 올린 data/reports.csv 읽기만 함)
 계산과 CSV는 원, 달러 단위 숫자 그대로 두고, 단위 변환과 자릿수 표시는 표시용 표와 출력에서만 한다.
@@ -46,6 +46,25 @@ CHART_MONTHS = 25
 USD_PER_100M = 1e8
 KRW_PER_TRILLION = 1e12
 DISCLAIMER = "이 결과는 공개 통계로 계산한 참고용 추정치이며 투자 권유가 아닙니다."
+# 화면 표시 상수 (app.py가 문자열을 직접 쓰지 않고 이 상수를 참조한다)
+KIND_CONSENSUS = "증권가 예상 평균"
+KIND_BROKER = "개별 증권사"
+KIND_ALT = "알트 예상 매출"
+VERDICT_LABELS = {
+    forecaster.VERDICT_ABOVE: "예상보다 높음",
+    forecaster.VERDICT_IN_LINE: "예상 수준",
+    forecaster.VERDICT_BELOW: "예상보다 낮음",
+    forecaster.VERDICT_UNKNOWN: "비교 불가",
+}
+HISTORY_STATUS_LABELS = {
+    forecaster.FORECAST_STATUS_OK: "예측 완료",
+    forecaster.FORECAST_STATUS_INSUFFICIENT: "과거 실적 부족",
+    forecaster.FORECAST_STATUS_NO_DATA: "수출 자료 없음",
+}
+REPORTS_NOTE_COLUMN = "유의 사항"
+REPORTS_CHECKED_COLUMN = "확인"
+CONSENSUS_SOURCE_LABEL = "FnGuide"
+WIDE_BAND_PCTP = forecaster.WIDE_BAND_PCTP
 # 업로드 용량 상한 (13주차 보안 감사 5번). 관세청 시군구별 원자료는 한 달에 수천 행이라 넉넉하다
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_UPLOAD_ROWS = 100_000
@@ -297,7 +316,7 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
     size = _upload_size_bytes(source)
     if size is not None and size > MAX_UPLOAD_BYTES:
         raise ValueError(
-            f"용량 초과: 파일 크기 {size / 1024 / 1024:.1f}MB가 상한 {MAX_UPLOAD_BYTES // 1024 // 1024}MB를 넘습니다."
+            f"용량 초과: {size / 1024 / 1024:.1f}MB (상한 {MAX_UPLOAD_BYTES // 1024 // 1024}MB)"
         )
     # 상한보다 1행만 더 읽어 초과 여부를 판단한다 (큰 파일을 끝까지 메모리에 올리지 않는다)
     read_options = {"dtype": str, "keep_default_na": False, "nrows": MAX_UPLOAD_ROWS + 1}
@@ -318,7 +337,7 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
     except pd.errors.ParserError as exc:
         raise ValueError(_csv_parser_error_message(exc)) from exc
     if len(table) > MAX_UPLOAD_ROWS:
-        raise ValueError(f"용량 초과: 데이터 행이 상한 {MAX_UPLOAD_ROWS:,}행을 넘습니다.")
+        raise ValueError(f"용량 초과: 데이터 행 상한 {MAX_UPLOAD_ROWS:,}행 초과")
     return table
 
 
@@ -385,7 +404,7 @@ def import_exports(raw_df: pd.DataFrame, data_dir: Path = DEFAULT_DATA_DIR, toda
     Raises:
         ValueError: "필수 열 누락: ..." (clean_exports). 저장하지 않는다.
     """
-    # collected_at은 정제한 뒤에 채운다. 정제 전에 열을 붙이면 '필수 열 누락' 메시지의 '원자료 열'에
+    # collected_at은 정제한 뒤에 채운다. 정제 전에 열을 붙이면 '필수 열 누락' 메시지의 '이 파일에서 읽은 열'에
     # 사용자가 올리지 않은 collected_at이 섞여 나온다. 열이 없을 때 clean_exports는 모든 행을 같은 수집일로 보므로
     # 정제 결과(중복 처리 포함)는 정제 전에 채우던 때와 같다.
     new_exports = preprocess.clean_exports(raw_df)
@@ -439,28 +458,136 @@ def exports_chart_long(exports: pd.DataFrame, last_months: int = CHART_MONTHS) -
     ].sort_values(["ym", "region"]).reset_index(drop=True)
 
 
-def list_target_quarters(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> list[str]:
-    """대상 분기 선택 목록을 만든다: 진행 중인 분기 + 수출 자료가 있는 분기.
+# list_target_quarters와 default_target_quarter가 같은 Rerun에서 estimate_revenue를 두 번 돌리지 않도록
+# 입력 파일 내용 해시와 함수 기준으로 예측 가능 분기 목록을 공유한다
+_FORECASTABLE_CACHE: dict[str, tuple[tuple[object, ...], list[str]]] = {}
+
+
+def _file_digest(path: Path) -> str | None:
+    """파일 내용 해시를 돌려준다. 파일이 없으면 None."""
+    if not path.is_file():
+        return None
+    return hashlib.blake2b(path.read_bytes(), digest_size=16).hexdigest()
+
+
+def _forecastable_quarters(data_dir: Path = DEFAULT_DATA_DIR) -> list[str] | None:
+    """매출 예측이 가능한 분기(estimate_revenue status == 'ok')를 최근 순으로 돌려준다.
+
+    list_target_quarters와 default_target_quarter가 같은 판정을 공유해 Rerun마다 한 번만 계산한다.
+    actuals.csv를 읽을 수 없으면(없거나 형식 오류) None을 돌려줘 호출부가 전체 목록으로 안전 폴백한다.
+    """
+    paths = _paths(data_dir)
+    cache_key = str(Path(data_dir).resolve())
+    fingerprint = (
+        _file_digest(paths["exports"]),
+        _file_digest(paths["fx"]),
+        _file_digest(paths["actuals"]),
+        id(data_loader.load_actuals),
+        id(forecaster.estimate_revenue),
+    )
+    cached = _FORECASTABLE_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return list(cached[1])
+
+    try:
+        actuals = data_loader.load_actuals(str(paths["actuals"]))
+    except (FileNotFoundError, ValueError):
+        return None
+    exports = read_exports(data_dir)
+    if len(exports) == 0:
+        result: list[str] = []
+    else:
+        fx = _read_table(paths["fx"], data_loader.FX_COLUMNS, float_columns=("usdkrw",))
+        quarterly = preprocess.aggregate_quarterly(exports, fx)
+        candidates = sorted({str(quarter) for quarter in quarterly["quarter"].dropna()}, reverse=True)
+        result = [
+            quarter
+            for quarter in candidates
+            if forecaster.estimate_revenue(quarterly, actuals, quarter, exports_df=exports)["status"]
+            == forecaster.FORECAST_STATUS_OK
+        ]
+    _FORECASTABLE_CACHE[cache_key] = (fingerprint, result)
+    return list(result)
+
+
+def list_target_quarters(
+    data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, forecastable_only: bool = True
+) -> list[str]:
+    """대상 분기 선택 목록을 만든다.
+
+    기본값(forecastable_only=True): 두 지역 수출, 환율, 과거 4개 분기 실적을 모두 충족해
+    estimate_revenue status가 ok인 분기만 최근 순으로 돌려준다.
+    예측 가능한 분기가 0개이거나 actuals.csv를 읽을 수 없으면 전체 목록(수출 자료 분기 + 진행 중인 분기)으로 폴백한다.
 
     Returns:
         "YYYYQn" 목록 (최근 분기부터).
     """
+    if forecastable_only:
+        forecastable = _forecastable_quarters(data_dir)
+        if forecastable:
+            return forecastable
     quarters = {_quarter_of(ym) for ym in read_exports(data_dir)["ym"].dropna()}
     quarters.add(_quarter_of((today or date.today()).strftime("%Y-%m")))
     return sorted(quarters, reverse=True)
+
+
+def quarter_reflected_months_text(exports: pd.DataFrame, quarter: str) -> str:
+    """대상 분기에서 두 지역 수출이 모두 집계된 달을 짧은 한글 기간 문구로 돌려준다.
+
+    예: '10월 반영', '10~11월 반영', '10~12월 반영', 비연속 달은 '10, 12월 반영'.
+    집계된 달이 없거나 분기 형식이 틀리면 '-'.
+    """
+    if not isinstance(quarter, str) or not isinstance(exports, pd.DataFrame) or len(exports) == 0:
+        return "-"
+    if not {"ym", "region"} <= set(exports.columns):
+        return "-"
+    try:
+        _validate_quarter(quarter)
+    except ValueError:
+        return "-"
+    quarter_months = set(_quarter_months(quarter))
+    reflected = [ym for ym in _complete_months(exports) if ym in quarter_months]
+    if not reflected:
+        return "-"
+    month_nums = [int(ym[5:7]) for ym in reflected]
+    if len(month_nums) == 1:
+        return f"{month_nums[0]}월 반영"
+    if month_nums[-1] - month_nums[0] + 1 == len(month_nums):
+        return f"{month_nums[0]}~{month_nums[-1]}월 반영"
+    return f"{', '.join(str(month) for month in month_nums)}월 반영"
+
+
+def _single_quarter_text(text: str) -> str:
+    if len(text) == 6 and text[:4].isascii() and text[:4].isdigit() and text[4] == "Q" and text[5] in "1234":
+        return f"{text[:4]}년 {text[5]}분기"
+    return text
+
+
+def quarter_text(quarter: object) -> str:
+    """'YYYYQn'을 'YYYY년 N분기'로, 'YYYYQn~YYYYQn' 구간을 'YYYY년 N분기~YYYY년 N분기'로 바꾼다.
+
+    형식이 다르면 문자열 그대로, None(또는 NaN)은 '-'를 돌려준다 (예외 없음).
+    """
+    if quarter is None or (isinstance(quarter, float) and math.isnan(quarter)):
+        return "-"
+    text = str(quarter)
+    if "~" in text:
+        start, _, end = text.partition("~")
+        return f"{_single_quarter_text(start.strip())}~{_single_quarter_text(end.strip())}"
+    return _single_quarter_text(text)
 
 
 def quarterly_display_table(quarterly: pd.DataFrame) -> pd.DataFrame:
     """분기 집계 표를 읽기 쉬운 단위의 문자열 표로 바꾼다 (화면 표시용, 계산과 저장에는 쓰지 않는다).
 
     Returns:
-        열이 분기, 수출(억 달러), 반영 개월, 평균 환율(원)인 새 DataFrame. 값이 없으면 "-".
+        열이 분기, 수출(억 달러), 반영된 수출 개월, 평균 환율(원)인 새 DataFrame. 값이 없으면 "-".
     """
     return pd.DataFrame(
         {
-            "분기": quarterly["quarter"],
+            "분기": quarterly["quarter"].map(quarter_text),
             "수출(억 달러)": quarterly["export_usd"].map(lambda value: _number_text(value / USD_PER_100M, 1)),
-            "반영 개월": quarterly["months_available"],
+            "반영된 수출 개월": quarterly["months_available"],
             "평균 환율(원)": quarterly["fx_avg"].map(lambda value: _number_text(value, 2)),
         }
     )
@@ -470,23 +597,30 @@ def history_display_table(history: pd.DataFrame) -> pd.DataFrame:
     """예측 이력 표를 읽기 쉬운 단위의 문자열 표로 바꾼다 (화면 표시용, forecasts.csv는 원 단위 그대로).
 
     Returns:
-        열이 분기, 실행일, 예상 매출, 하한, 상한(조 원), 직전 분기 대비, 적용 비율, 반영 개월, 상태인 새 DataFrame.
+        열이 분기, 실행일, 알트 예상 매출(조 원), 하한(조 원), 상한(조 원), 지난 분기 대비,
+        수출 대비 매출 배수, 반영된 수출 개월, 상태인 새 DataFrame.
     """
     def trillion(value: object) -> str:
         number = _finite_float(value)
         return _number_text(number / KRW_PER_TRILLION, 1) if number is not None else "-"
 
+    def status_text(value: object) -> str:
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return "-"
+        text = str(value)
+        return HISTORY_STATUS_LABELS.get(text, text)
+
     return pd.DataFrame(
         {
-            "분기": history["quarter"],
+            "분기": history["quarter"].map(quarter_text),
             "실행일": history["as_of"],
-            "예상 매출(조 원)": history["estimate_krw"].map(trillion),
+            "알트 예상 매출(조 원)": history["estimate_krw"].map(trillion),
             "하한(조 원)": history["lower_krw"].map(trillion),
             "상한(조 원)": history["upper_krw"].map(trillion),
-            "직전 분기 대비": history["qoq_change_pct"].map(_pct_text),
-            "적용 비율": history["ratio_used"].map(lambda value: _number_text(value, 2)),
-            "반영 개월": history["months_available"],
-            "상태": history["status"],
+            "지난 분기 대비": history["qoq_change_pct"].map(_pct_text),
+            "수출 대비 매출 배수": history["ratio_used"].map(lambda value: _number_text(value, 2)),
+            "반영된 수출 개월": history["months_available"],
+            "상태": history["status"].map(status_text),
         }
     )
 
@@ -508,13 +642,17 @@ def exports_display_table(exports: pd.DataFrame) -> pd.DataFrame:
 
 
 def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> str:
-    """기본 대상 분기를 고른다: 두 지역 수출이 모두 있는 가장 최근 달의 분기.
+    """기본 대상 분기를 고른다: 예측 가능한 가장 최근 분기.
 
+    예측 가능한 분기가 없거나 actuals.csv를 읽을 수 없으면 두 지역 수출이 모두 있는 가장 최근 달의 분기로 폴백한다.
     진행 중인 분기는 첫 달 자료가 공표되는 15일 무렵까지 자료가 0개월이라 바로 고르면 no_data가 된다.
 
     Returns:
         "YYYYQn". 저장된 자료가 없으면 진행 중인 분기.
     """
+    forecastable = _forecastable_quarters(data_dir)
+    if forecastable:
+        return forecastable[0]
     complete = _complete_months(read_exports(data_dir))
     if complete:
         return _quarter_of(complete[-1])
@@ -526,7 +664,7 @@ def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None
 # =============================================================================
 # 검증 기준 문서의 평가 시점 t3 = 분기 종료 다음 달 16일. 컨센서스는 그 전날까지의 마지막 값(직전 영업일)을 쓴다
 T3_DAY = 16
-POSTHOC_NOTE = "사후 재계산"
+POSTHOC_NOTE = "실적 발표 뒤 다시 계산"
 
 
 def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR, actuals: pd.DataFrame | None = None) -> dict:
@@ -577,7 +715,7 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
         "consensus_date": consensus["consensus_date"] or "-",
         "source": consensus["source"] or "-",
         "gap": _pct_text(comparison["gap_pct"]),
-        "band_width": "-" if band is None else f"{band:.1f}%p",
+        "band_width": "-" if band is None else f"{band:.1f}%",
         "verdict": comparison["verdict"],
         "timepoint": timepoint or "-",
         "actual_error": _pct_text(actual["error_pct"]),
@@ -596,19 +734,28 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
     }
 
 
+def _consensus_source_text(value: object) -> str:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return CONSENSUS_SOURCE_LABEL
+    text = str(value).strip()
+    if not text or text.startswith(CONSENSUS_SOURCE_LABEL):
+        return CONSENSUS_SOURCE_LABEL
+    return text
+
+
 def consensus_display_table(history: pd.DataFrame) -> pd.DataFrame:
-    """컨센서스 기록 표를 화면용 문자열 표로 바꾼다 (계산과 저장에 쓰지 않는다).
+    """증권가 예상 기록 표를 화면용 문자열 표로 바꾼다 (계산과 저장에 쓰지 않는다).
 
     Returns:
-        열이 기준일, 컨센서스(조 원), 출처인 새 DataFrame. 0행이면 0행.
+        열이 기준일, 증권가 예상 평균(조 원), 출처인 새 DataFrame. 0행이면 0행.
     """
     return pd.DataFrame(
         {
             "기준일": history["consensus_date"].astype(str),
-            "컨센서스(조 원)": history["consensus_revenue_krw"].map(
+            "증권가 예상 평균(조 원)": history["consensus_revenue_krw"].map(
                 lambda value: _number_text(value / KRW_PER_TRILLION, 2)
             ),
-            "출처": history["source"].astype(str),
+            "출처": history["source"].map(_consensus_source_text),
         }
     )
 
@@ -701,15 +848,25 @@ def track_summary(track: pd.DataFrame) -> dict:
     }
 
 
+_TIMEPOINT_MONTHS_LABELS = {"t1": "1개월 반영", "t2": "2개월 반영", "t3": "3개월 반영"}
+
+
 def track_display_table(track: pd.DataFrame) -> pd.DataFrame:
-    """사후 검증 표를 화면용 문자열 표로 바꾼다.
+    """과거 검증 표를 화면용 문자열 표로 바꾼다.
 
     Returns:
-        열이 분기, 기준, 실적, 알트(범위), 컨센서스, 알트 판정, 실적 서프라이즈, 적중인 새 DataFrame (조 원).
-        기준은 과거 분기 "t3 2025-04-16", 예측 대상 분기 "현재 예측 2026-12-04 (t1)".
+        열이 분기, 기준 시점, 실제 매출(조 원), 알트 예상(범위, 조 원), 증권가 예상(조 원),
+        알트 판정, 적중인 7열 DataFrame (조 원). 서프라이즈 열은 두지 않는다.
+        기준 시점은 과거 분기 "3개월 반영 YYYY-MM-DD", 대상 분기 "현재 예상 YYYY-MM-DD (N개월 반영)".
     """
     def trillion(value: object) -> str:
         return _number_text(value, 2)
+
+    def verdict_text(value: object) -> str:
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return "-"
+        text = str(value)
+        return VERDICT_LABELS.get(text, text)
 
     def hit_text(value: object) -> str:
         if value is None or (isinstance(value, float) and pd.isna(value)):
@@ -718,40 +875,48 @@ def track_display_table(track: pd.DataFrame) -> pd.DataFrame:
 
     return pd.DataFrame(
         {
-            "분기": track["quarter"],
-            "기준": [
-                f"t3 {basis}" if stage == STAGE_T3 else f"현재 예측 {basis} ({timepoint or '-'})"
+            "분기": track["quarter"].map(quarter_text),
+            "기준 시점": [
+                f"3개월 반영 {basis}"
+                if stage == STAGE_T3
+                else f"현재 예상 {basis} ({_TIMEPOINT_MONTHS_LABELS.get(timepoint, '-')})"
                 for stage, basis, timepoint in zip(track["stage"], track["basis_date"], track["timepoint"])
             ],
-            "실적": track["actual_trillion"].map(trillion),
-            "알트(범위)": [
+            "실제 매출(조 원)": track["actual_trillion"].map(trillion),
+            "알트 예상(범위, 조 원)": [
                 f"{trillion(alt)} ({trillion(lower)}~{trillion(upper)})"
                 for alt, lower, upper in zip(track["alt_trillion"], track["lower_trillion"], track["upper_trillion"])
             ],
-            "컨센서스": track["consensus_trillion"].map(trillion),
-            "알트 판정": track["verdict"].fillna("-"),
-            "실적 서프라이즈": track["surprise"].fillna("-"),
+            "증권가 예상(조 원)": track["consensus_trillion"].map(trillion),
+            "알트 판정": track["verdict"].map(verdict_text),
             "적중": track["hit"].map(hit_text),
         }
     )
 
 
+TRACK_STAGE_LABELS = {
+    STAGE_T3: "실적 발표 뒤 다시 계산",
+    STAGE_CURRENT: "현재 예상",
+}
 TRACK_SERIES_LABELS = {
     "actual_trillion": "실제 매출",
-    "alt_trillion": "알트 추정",
-    "consensus_trillion": "컨센서스",
+    "alt_trillion": KIND_ALT,
+    "consensus_trillion": KIND_CONSENSUS,
 }
 
 
 def track_chart_long(track: pd.DataFrame) -> pd.DataFrame:
-    """사후 검증 표를 차트용 긴 표로 바꾼다 (화면 차트 전용).
+    """과거 검증 표를 차트용 긴 표로 바꾼다 (화면 차트 전용).
 
     Returns:
-        열이 quarter, series(TRACK_SERIES_LABELS 값), stage("t3", "현재"), trillion(float),
-        lower, upper(float: 알트 행만, 나머지 NaN)인 새 DataFrame. 값이 없는 칸은 뺀다.
+        열이 quarter, series(TRACK_SERIES_LABELS 값), stage("t3", "현재"),
+        stage_label(TRACK_STAGE_LABELS 값), trillion(float),
+        lower, upper(float: 알트 행만, 나머지 NaN)인 7열 DataFrame. 값이 없는 칸은 뺀다.
     """
     rows: list[dict] = []
     for record in track.to_dict("records"):
+        stage = record["stage"]
+        stage_label = TRACK_STAGE_LABELS.get(stage, str(stage))
         for column, label in TRACK_SERIES_LABELS.items():
             value = record[column]
             if value is None or pd.isna(value):
@@ -760,12 +925,16 @@ def track_chart_long(track: pd.DataFrame) -> pd.DataFrame:
             rows.append({
                 "quarter": record["quarter"],
                 "series": label,
-                "stage": record["stage"],
+                "stage": stage,
+                "stage_label": stage_label,
                 "trillion": float(value),
                 "lower": float(record["lower_trillion"]) if is_alt else float("nan"),
                 "upper": float(record["upper_trillion"]) if is_alt else float("nan"),
             })
-    return pd.DataFrame(rows, columns=["quarter", "series", "stage", "trillion", "lower", "upper"])
+    return pd.DataFrame(
+        rows,
+        columns=["quarter", "series", "stage", "stage_label", "trillion", "lower", "upper"],
+    )
 
 
 WINDOW_BASIS_PREVIOUS = "직전 분기 실적 발표일"
@@ -811,7 +980,7 @@ def consensus_window(consensus_view: dict | None, forecast_result: dict | None) 
     notes: list[str] = []
     if previous_announced is None:
         start, basis = f"{_quarter_months(quarter)[0]}-01", WINDOW_BASIS_QUARTER_START
-        notes.append(f"직전 분기({previous}) 실적 발표일이 actuals.csv에 없음 → 분기 첫날부터 표시")
+        notes.append(f"직전 분기({quarter_text(previous)}) 실적 발표일 자료 없음 → 분기 첫날부터 표시")
     else:
         start, basis = previous_announced, WINDOW_BASIS_PREVIOUS
     end = as_of if announced is None else min(as_of, _shift_date(announced, -1))
@@ -820,13 +989,13 @@ def consensus_window(consensus_view: dict | None, forecast_result: dict | None) 
     last = str(rows["consensus_date"].iloc[-1]) if len(rows) else None
     posthoc = announced is not None and announced <= as_of
     if start > end:
-        notes.append(f"예측 실행일({as_of})이 직전 분기 실적 발표 전 → 이 분기가 아직 FQ1이 아님")
+        notes.append(f"예측 실행일({as_of})이 직전 분기 실적 발표 전 → 아직 추이 집계 시작 전")
     elif last is None:
-        notes.append(f"{start}~{end} 컨센서스 자료 없음 (convert_fnguide.py로 다시 변환)")
+        notes.append(f"{start}~{end} 증권가 예상 평균 자료 없음 (자료 반영 전)")
     elif last < end:
-        notes.append(f"컨센서스 자료 마지막 날 {last} → 그 뒤로 선을 잇지 않음 (최신 엑셀로 다시 변환하면 늘어남)")
+        notes.append(f"증권가 예상 자료 마지막 날 {last} → 그 뒤로 선을 잇지 않음 (이후 자료 반영 전)")
     if posthoc:
-        notes.append(f"실적 발표({announced}) 전날까지 표시, 알트 값은 지금 자료로 다시 계산한 {POSTHOC_NOTE} 값")
+        notes.append(f"실적 발표({announced}) 전날까지 표시, 알트 값은 {POSTHOC_NOTE}한 값")
     window.update(
         start=start, end=end, start_basis=basis, announced_date=announced, posthoc=posthoc,
         last_data_date=last, points=int(len(rows)), notes=notes,
@@ -862,8 +1031,8 @@ def consensus_timeline_table(
     시그니처는 리포트 브랜치와 같다 (리포트가 없으면 reports_view=None).
 
     Returns:
-        열이 kind("컨센서스", "증권사", "알트 추정"), name, date(str "YYYY-MM-DD"), revenue_trillion(float)인 새 DataFrame.
-        날짜 오름차순. 기간 안에 컨센서스와 리포트가 모두 없으면 0행.
+        열이 kind(KIND_CONSENSUS, KIND_BROKER, KIND_ALT), name, date(str "YYYY-MM-DD"),
+        revenue_trillion(float)인 새 DataFrame. 날짜 오름차순. 기간 안에 증권가 예상과 리포트가 모두 없으면 0행.
     """
     columns = ["kind", "name", "date", "revenue_trillion"]
     window = consensus_window(consensus_view, forecast_result)
@@ -871,20 +1040,106 @@ def consensus_timeline_table(
         return pd.DataFrame(columns=columns)
     rows: list[dict] = []
     for record in consensus_window_history(consensus_view, forecast_result).to_dict("records"):
-        rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
+        rows.append({"kind": KIND_CONSENSUS, "name": KIND_CONSENSUS, "date": str(record["consensus_date"]),
                      "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
     if reports_view is not None:
         reports = _rows_between(reports_view["table"], "published_date", window["start"], window["end"])
         for record in reports.to_dict("records"):
-            rows.append({"kind": "증권사", "name": str(record["broker"]), "date": str(record["published_date"]),
+            rows.append({"kind": KIND_BROKER, "name": str(record["broker"]), "date": str(record["published_date"]),
                          "revenue_trillion": float(record["report_revenue_krw"]) / KRW_PER_TRILLION})
     if rows and isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
         estimate = forecast_result["forecast"]["estimate_krw"] / KRW_PER_TRILLION
-        name = f"알트 추정 ({POSTHOC_NOTE})" if window["posthoc"] else "알트 추정"
+        name = f"{KIND_ALT} ({POSTHOC_NOTE})" if window["posthoc"] else KIND_ALT
         for when in (window["start"], window["end"]):
-            rows.append({"kind": "알트 추정", "name": name, "date": when, "revenue_trillion": float(estimate)})
+            rows.append({"kind": KIND_ALT, "name": name, "date": when, "revenue_trillion": float(estimate)})
     table = pd.DataFrame(rows, columns=columns)
     return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
+
+
+def _safe_shift_date(iso_date: str, days: int) -> str:
+    """'YYYY-MM-DD' 날짜를 days일 이동한다. 형식이 틀리면 원래 문자열을 돌려준다."""
+    try:
+        return _shift_date(iso_date, days)
+    except ValueError:
+        return iso_date
+
+
+def timeline_chart_meta(timeline: pd.DataFrame, window: dict) -> dict:
+    """추이 그래프를 그리는 데 필요한 기간, X축 범위, 증권사 수, 주요 증권사 라벨을 계산한다.
+
+    app.py가 DataFrame을 직접 다루지 않고 이 함수 결과를 그대로 그릴 수 있게 한다.
+
+    Returns:
+        dict 6키:
+            start, end (str): 제목에 쓰는 실제 자료 기간 (알트 가로선 제외).
+            x_start, x_end (str): X축 범위 (자료 마지막 날 + 1일, 하루뿐이면 시작 하루 전부터).
+            broker_count (int): 기간 안 증권사 점 수.
+            major_brokers (list[dict]): 매출 예상 최고, 최저 증권사
+                (name, date, revenue_trillion, label; 1곳뿐이면 1개).
+        0행 표이면 window의 start, end로 채우고 broker_count 0, major_brokers [].
+        window에도 날짜가 없으면 네 날짜 키 모두 "". 예외 없음.
+    """
+    win = window if isinstance(window, dict) else {}
+    has_table = (
+        isinstance(timeline, pd.DataFrame)
+        and len(timeline) > 0
+        and {"kind", "name", "date", "revenue_trillion"} <= set(timeline.columns)
+    )
+
+    data_dates: list[str] = []
+    brokers: list[dict] = []
+    if has_table:
+        for kind, name, when, revenue in zip(
+            timeline["kind"], timeline["name"], timeline["date"], timeline["revenue_trillion"]
+        ):
+            date_str = str(when).strip() if when is not None and not pd.isna(when) else ""
+            if kind != KIND_ALT and date_str:
+                data_dates.append(date_str)
+            if kind == KIND_BROKER:
+                rev = _finite_float(revenue)
+                if rev is not None and date_str:
+                    broker_name = str(name)
+                    brokers.append({
+                        "name": broker_name,
+                        "date": date_str,
+                        "revenue_trillion": rev,
+                        "label": f"{broker_name} ({rev:.1f}조)",
+                    })
+
+    raw_start = win.get("start") or (min(data_dates) if data_dates else None)
+    raw_end = (
+        max(data_dates)
+        if data_dates
+        else (win.get("end") if not has_table else (win.get("last_data_date") or win.get("end")))
+    )
+    if not raw_start or not raw_end:
+        fallback = str(win.get("start") or win.get("end") or "")
+        start = end = x_start = x_end = fallback
+    else:
+        start = str(raw_start)
+        end = str(raw_end)
+        if end < start:
+            start = min(data_dates) if data_dates else end
+        x_start = _safe_shift_date(start, -1) if start == end else start
+        x_end = _safe_shift_date(end, 1)
+
+    major_brokers: list[dict] = []
+    if brokers:
+        highest = max(brokers, key=lambda item: item["revenue_trillion"])
+        lowest = min(brokers, key=lambda item: item["revenue_trillion"])
+        if highest is lowest or (highest["name"] == lowest["name"] and highest["date"] == lowest["date"]):
+            major_brokers = [highest]
+        else:
+            major_brokers = [highest, lowest]
+
+    return {
+        "start": start,
+        "end": end,
+        "x_start": x_start,
+        "x_end": x_end,
+        "broker_count": len(brokers),
+        "major_brokers": major_brokers,
+    }
 
 
 TIMEPOINT_ORDER = {"t1": 1, "t2": 2, "t3": 3}
@@ -917,8 +1172,9 @@ def _timepoint_note(by_months: str | None, by_date: str | None, months_available
     """반영 개월 수로 정한 시점이 날짜로 정한 시점보다 이르면 수출 자료 갱신을 안내하는 문장. 맞으면 None."""
     if by_date is None or TIMEPOINT_ORDER.get(by_months or "", 0) >= TIMEPOINT_ORDER[by_date]:
         return None
+    expected_months = TIMEPOINT_ORDER[by_date]
     months = months_available if isinstance(months_available, int) and not isinstance(months_available, bool) else 0
-    return f"예측 실행일 기준으로는 {by_date} 시점인데 수출이 {months}개월만 반영됨 → 수출 CSV 갱신 확인"
+    return f"예측 실행일 기준으로는 수출 {expected_months}개월 반영 시점인데 {months}개월만 반영됨 → 수출 CSV 갱신 확인"
 
 
 def trillion_text(value: object) -> str:
@@ -1144,43 +1400,44 @@ def reports_display_table(
 
     Args:
         table: select_reports 결과.
-        krw_per_export_usd: export_conversion의 계수. 주면 '수출 환산(억 달러)' 열을 더한다.
-        consensus_history: run_consensus 결과의 history. 주면 '발간일 컨센서스', '컨센 대비' 열을 더한다
-            (리포트 발간일 이전 최신 컨센서스와 비교: 같은 시점끼리 비교).
-        checks: reports_checks 결과. 확인할 점이 하나라도 있으면 '점검' 열을 더한다.
+        krw_per_export_usd: export_conversion의 계수. 주면 '필요한 수출(억 달러)' 열을 더한다.
+        consensus_history: run_consensus 결과의 history. 주면 '발간일 증권가 예상(조 원)', '증권가 예상 대비' 열을 더한다
+            (리포트 발간일 이전 최신 증권가 예상 평균과 비교: 같은 시점끼리 비교).
+        checks: reports_checks 결과. 확인할 점이 하나라도 있으면 REPORTS_NOTE_COLUMN('유의 사항') 열을 더한다.
 
     Returns:
-        열이 증권사, 발간일, 매출 추정(조 원), [발간일 컨센서스(조 원), 컨센 대비], [수출 환산(억 달러)], [점검],
-        핵심 포인트, 원문, [확인]인 새 DataFrame. '확인'은 원문 대조 전 행(checked_by "확인필요")이 있을 때만 더한다.
+        열이 증권사, 발간일, 매출 예상(조 원), [발간일 증권가 예상(조 원), 증권가 예상 대비],
+        [필요한 수출(억 달러)], [유의 사항], 핵심 포인트, 원문, [확인]인 새 DataFrame.
+        REPORTS_CHECKED_COLUMN('확인')은 원문 대조 전 행(checked_by "확인필요")이 있을 때만 더한다.
     """
     columns = {
         "증권사": table["broker"].astype(str),
         "발간일": table["published_date"].astype(str),
-        "매출 추정(조 원)": table["report_revenue_krw"].map(lambda value: _number_text(value / KRW_PER_TRILLION, 1)),
+        "매출 예상(조 원)": table["report_revenue_krw"].map(lambda value: _number_text(value / KRW_PER_TRILLION, 1)),
     }
     if consensus_history is not None:
         matched = [
             _consensus_as_of(consensus_history, when) for when in table["published_date"].astype(str)
         ]
-        columns["발간일 컨센서스(조 원)"] = [
+        columns["발간일 증권가 예상(조 원)"] = [
             _number_text(value / KRW_PER_TRILLION, 1) if value is not None else "-" for value in matched
         ]
-        columns["컨센 대비"] = [
+        columns["증권가 예상 대비"] = [
             _pct_text((revenue / value - 1) * 100) if value else "-"
             for revenue, value in zip(table["report_revenue_krw"], matched)
         ]
     factor = _finite_float(krw_per_export_usd)
     if factor is not None and factor > 0:
-        columns["수출 환산(억 달러)"] = table["report_revenue_krw"].map(
+        columns["필요한 수출(억 달러)"] = table["report_revenue_krw"].map(
             lambda value: _number_text(value / factor / USD_PER_100M, 1)
         )
     if checks is not None and len(checks) == len(table) and any(checks):
-        columns["점검"] = [", ".join(items) if items else "-" for items in checks]
+        columns[REPORTS_NOTE_COLUMN] = [", ".join(items) if items else "-" for items in checks]
     columns["핵심 포인트"] = table["key_point"].astype(str)
     columns["원문"] = table["source_url"].astype(str)
     pending = table["checked_by"].astype(str) == data_loader.CHECK_PENDING
     if pending.any():  # 원문 대조 전 행이 있을 때만 '확인' 열을 더한다
-        columns["확인"] = pending.map({True: REPORT_UNCHECKED, False: REPORT_CHECKED})
+        columns[REPORTS_CHECKED_COLUMN] = pending.map({True: REPORT_UNCHECKED, False: REPORT_CHECKED})
     return pd.DataFrame(columns)
 
 
@@ -1190,8 +1447,8 @@ def revenue_comparison_table(
     """증권사 추정, 컨센서스, 알트 추정을 한 표로 모은다 (화면 비교 차트용, 계산과 저장에 쓰지 않는다).
 
     Returns:
-        열이 kind("증권사", "컨센서스", "알트 추정"), name, revenue_trillion(float), export_100m_usd(float, 없으면 NaN),
-        date(str)인 새 DataFrame. 매출 오름차순.
+        열이 kind(KIND_BROKER, KIND_CONSENSUS, KIND_ALT), name, revenue_trillion(float),
+        export_100m_usd(float, 없으면 NaN), date(str)인 새 DataFrame. 매출 오름차순.
     """
     export = export_conversion(forecast_result)
     factor = export["krw_per_export_usd"]
@@ -1213,12 +1470,12 @@ def revenue_comparison_table(
 
     if reports_view is not None:
         for record in reports_view["table"].to_dict("records"):
-            add("증권사", str(record["broker"]), record["report_revenue_krw"], str(record["published_date"]))
+            add(KIND_BROKER, str(record["broker"]), record["report_revenue_krw"], str(record["published_date"]))
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
-        add("컨센서스", "매출 컨센서스", consensus["consensus_revenue_krw"], consensus["consensus_date"])
+        add(KIND_CONSENSUS, KIND_CONSENSUS, consensus["consensus_revenue_krw"], consensus["consensus_date"])
     if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
-        add("알트 추정", "알트 추정", forecast_result["forecast"]["estimate_krw"], forecast_result.get("as_of", ""))
+        add(KIND_ALT, KIND_ALT, forecast_result["forecast"]["estimate_krw"], forecast_result.get("as_of", ""))
     table = pd.DataFrame(rows, columns=["kind", "name", "revenue_trillion", "export_100m_usd", "date"])
     return table.sort_values("revenue_trillion", kind="stable").reset_index(drop=True)
 
@@ -1244,7 +1501,7 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
         f"최고 {high['broker']} {_krw_text(high['report_revenue_krw'])}, 최저 {low['broker']} {_krw_text(low['report_revenue_krw'])}"
     ]
     spread = (summary["max_krw"] - summary["min_krw"]) / summary["mean_krw"] * 100
-    items.append(f"증권사 간 추정 차이(최고-최저) 평균 대비 {spread:.1f}%p")
+    items.append(f"증권사 예상치 차이(최고-최저): 평균의 {spread:.1f}%")
     if consensus_view is not None and len(consensus_view["history"]) > 0:
         matched = [
             (record["report_revenue_krw"], _consensus_as_of(consensus_view["history"], record["published_date"]))
@@ -1255,31 +1512,39 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
             above = sum(1 for revenue, value in compared if revenue > value)
             mean_gap = sum((revenue / value - 1) * 100 for revenue, value in compared) / len(compared)
             trend = (
-                "컨센서스보다 높은 쪽" if mean_gap > 0 else "컨센서스보다 낮은 쪽" if mean_gap < 0 else "컨센서스와 같은 수준"
+                f"{KIND_CONSENSUS}보다 높은 쪽"
+                if mean_gap > 0
+                else f"{KIND_CONSENSUS}보다 낮은 쪽"
+                if mean_gap < 0
+                else f"{KIND_CONSENSUS}과 같은 수준"
             )
             items.append(
-                f"발간일 컨센서스 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
-                f"→ 증권사 최신 추정이 {trend}"
+                f"발간일 {KIND_CONSENSUS} 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
+                f"→ 증권사 최신 예상이 {trend}"
             )
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
         gap = (summary["mean_krw"] / consensus["consensus_revenue_krw"] - 1) * 100
         direction = "높음" if gap > 0 else "낮음" if gap < 0 else "같음"
         note = (
-            " (컨센서스 기준일이 최신 리포트보다 이전 → 컨센서스 자료 갱신 확인 필요)"
+            f" ({KIND_CONSENSUS} 기준일이 최신 리포트보다 이전)"
             if consensus["consensus_date"] < summary["latest_date"] else ""
         )
         items.append(
-            f"리포트 평균 vs 컨센서스({consensus['consensus_date']}, {_krw_text(consensus['consensus_revenue_krw'])}): "
+            f"리포트 평균 vs {KIND_CONSENSUS}({consensus['consensus_date']}, {_krw_text(consensus['consensus_revenue_krw'])}): "
             f"{_pct_text(gap)} → 리포트가 {direction}{note}"
         )
     if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
         estimate = forecast_result["forecast"]["estimate_krw"]
         gap = (estimate / summary["mean_krw"] - 1) * 100
-        inside = summary["min_krw"] <= estimate <= summary["max_krw"]
+        if estimate < summary["min_krw"]:
+            position = f"가장 낮은 리포트({_krw_text(summary['min_krw'])})보다 낮음"
+        elif estimate > summary["max_krw"]:
+            position = f"가장 높은 리포트({_krw_text(summary['max_krw'])})보다 높음"
+        else:
+            position = "리포트 범위 안"
         items.append(
-            f"알트 추정 {_krw_text(estimate)}, 리포트 평균 대비 {_pct_text(gap)}, "
-            f"리포트 범위 {'안' if inside else '밖'}"
+            f"{KIND_ALT} {_krw_text(estimate)}, 리포트 평균 대비 {_pct_text(gap)}, {position}"
         )
     actual = _actual_record(
         forecast_result.get("actuals") if isinstance(forecast_result, dict) else None, reports_view.get("quarter")
@@ -1296,10 +1561,12 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
         if found
     ]
     if flagged:
-        items.append(f"숫자 점검 필요 {len(flagged)}건: {', '.join(flagged)} (표의 '점검' 열, 원문에서 단위와 분기 확인)")
+        items.append(
+            f"다른 증권사와 차이가 큰 예상 {len(flagged)}건: {', '.join(flagged)} (표의 '{REPORTS_NOTE_COLUMN}' 열 참고)"
+        )
     unchecked = reports_view.get("unchecked", 0)
     if unchecked:
-        items.append(f"원문 대조 전 리포트 {unchecked}건 포함 (checked_by {data_loader.CHECK_PENDING})")
+        items.append(f"추가 확인 예정 리포트 {unchecked}건 포함 (원문 최종 확인 진행 중)")
     return items
 
 

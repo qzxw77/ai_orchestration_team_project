@@ -215,8 +215,8 @@ def test_detector_finds_pii_and_ignores_brief_numbers():
                 "02-123-4567", "031-123-4567", "900101-1234567"]
     for value in fake_pii:
         assert find_pii(f"문의: {value}"), value
-    facts_like = ["2026Q4", "26.1조 원", "24.4~27.8조 원", "+16.5%", "1.50", "2개월",
-                  "+40.0%", "정상", "일치", "HS 854232", "2026-11-29", "3,650,354"]
+    facts_like = ["2026년 4분기", "2026Q4", "26.1조 원", "24.4~27.8조 원", "+16.5%", "1.50", "2개월",
+                  "+40.0%", "정상", "일치", "판단 불가", "HS 854232", "2026-11-29", "3,650,354"]
     for value in facts_like:
         assert not find_pii(value), value
 

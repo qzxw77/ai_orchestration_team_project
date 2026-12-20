@@ -234,10 +234,11 @@ def test_cs23_run_consensus(tmp_path):
     assert view["actual"]["status"] == "no_actual"
     assert facts["estimate"] == "120.8조 원" and facts["range"] == "99.2~142.3조 원"
     assert facts["consensus"] == "115.0조 원" and facts["gap"] == "+5.0%"
-    assert facts["band_width"] == "35.7%p" and facts["verdict"] == "부합"
+    assert facts["band_width"] == "35.7%" and facts["verdict"] == "부합"
     assert view["history"]["consensus_date"].tolist() == ["2026-11-20", "2026-11-28"]
     table = backend.consensus_display_table(view["history"])
-    assert list(table.columns) == ["기준일", "컨센서스(조 원)", "출처"]
+    assert list(table.columns) == ["기준일", "증권가 예상 평균(조 원)", "출처"]
+    assert set(table["출처"]) == {backend.CONSENSUS_SOURCE_LABEL}
 
 
 def test_cs24_errors_and_no_side_effects(tmp_path, monkeypatch):
@@ -464,10 +465,21 @@ def test_cs33_track_and_summary(sample_result):
     assert summary["alt_hits"] == int(in_period["hit"].sum())
     assert summary["baseline_hits"] == int((in_period["surprise"] == "부합").sum())
     shown = backend.track_display_table(track)
-    assert shown["기준"].iloc[0].startswith("t3 ") and shown["기준"].iloc[-1].startswith("현재 예측 ")
-    assert set(backend.track_chart_long(track)["stage"]) == {"t3", "현재"}
-    assert len(backend.track_display_table(track)) == len(track)
-    assert set(backend.track_chart_long(track)["series"]) == set(backend.TRACK_SERIES_LABELS.values())
+    assert list(shown.columns) == [
+        "분기", "기준 시점", "실제 매출(조 원)", "알트 예상(범위, 조 원)", "증권가 예상(조 원)", "알트 판정", "적중"
+    ]
+    assert "실적 서프라이즈" not in shown.columns
+    assert shown["분기"].iloc[0].endswith("분기") and "Q" not in shown["분기"].iloc[0]
+    assert shown["기준 시점"].iloc[0].startswith("3개월 반영 ")
+    assert shown["기준 시점"].iloc[-1].startswith("현재 예상 ") and "개월 반영)" in shown["기준 시점"].iloc[-1]
+    assert not any(code in " ".join(shown["기준 시점"]) for code in ("t1", "t2", "t3"))
+    assert set(shown["알트 판정"]) <= set(backend.VERDICT_LABELS.values()) | {"-"}
+    assert len(shown) == len(track)
+    long = backend.track_chart_long(track)
+    assert list(long.columns) == ["quarter", "series", "stage", "stage_label", "trillion", "lower", "upper"]
+    assert set(long["stage"]) == {"t3", "현재"}
+    assert set(long["stage_label"]) == set(backend.TRACK_STAGE_LABELS.values())
+    assert set(long["series"]) == {"실제 매출", "알트 예상 매출", "증권가 예상 평균"}
 
 
 def test_cs34_run_consensus_never_reads_future(sample_result):
@@ -519,8 +531,11 @@ def test_cs36_timeline_keeps_reports_branch_signature(sample_result):
     )}
     table = backend.consensus_timeline_table(view, reports_view, result)
     assert list(table.columns) == ["kind", "name", "date", "revenue_trillion"]
-    assert set(table["kind"]) == {"컨센서스", "증권사", "알트 추정"}
-    assert set(backend.consensus_timeline_table(view, None, result)["kind"]) == {"컨센서스", "알트 추정"}
+    assert set(table["kind"]) == {backend.KIND_CONSENSUS, backend.KIND_BROKER, backend.KIND_ALT}
+    assert set(backend.consensus_timeline_table(view, None, result)["kind"]) == {
+        backend.KIND_CONSENSUS, backend.KIND_ALT
+    }
+    assert not ({"매출 컨센서스", "알트 추정"} & (set(table["kind"]) | set(table["name"])))
 
 
 def test_cs37_track_summary_counts_only_eval_period():
@@ -578,21 +593,24 @@ def test_cw01_window_current_quarter(sample_result):
     assert (window["start"], window["end"]) == ("2026-10-28", "2026-12-04")
     assert window["start_basis"] == backend.WINDOW_BASIS_PREVIOUS and window["posthoc"] is False
     assert (window["last_data_date"], window["points"]) == ("2026-11-18", 16)
-    assert any("자료 마지막 날 2026-11-18" in note for note in window["notes"])
+    assert any("증권가 예상 자료 마지막 날 2026-11-18" in note and "이후 자료 반영 전" in note for note in window["notes"])
+    assert all("convert_fnguide" not in note and "엑셀" not in note for note in window["notes"])
     assert len(view["history"]) > window["points"]  # run_consensus의 history는 자르지 않는다 (FQ4~FQ1 전체)
 
 
 def test_cw02_window_announced_quarter(sample_result):
-    """실적이 발표된 분기: 발표 전날까지, 알트 가로선 이름에 '사후 재계산'."""
+    """실적이 발표된 분기: 발표 전날까지, 알트 가로선 이름에 POSTHOC_NOTE('실적 발표 뒤 다시 계산')."""
     view, result, _ = _view_and_result(sample_result, "2026Q3")
     window = backend.consensus_window(view, result)
     assert (window["start"], window["end"]) == ("2026-07-29", "2026-10-27")
     assert window["announced_date"] == "2026-10-28" and window["posthoc"] is True
     assert (window["last_data_date"], window["points"]) == ("2026-10-27", 60)
+    assert backend.POSTHOC_NOTE == "실적 발표 뒤 다시 계산"
+    assert any("실적 발표(2026-10-28) 전날까지 표시, 알트 값은 실적 발표 뒤 다시 계산한 값" in note for note in window["notes"])
     timeline = backend.consensus_timeline_table(view, None, result)
-    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    alt_rows = timeline.loc[timeline["kind"] == backend.KIND_ALT]
     assert alt_rows["date"].tolist() == ["2026-07-29", "2026-10-27"]
-    assert set(alt_rows["name"]) == {f"알트 추정 ({backend.POSTHOC_NOTE})"}
+    assert set(alt_rows["name"]) == {f"{backend.KIND_ALT} ({backend.POSTHOC_NOTE})"}
 
 
 def test_cw03_window_without_previous_announcement(sample_result):
@@ -601,7 +619,8 @@ def test_cw03_window_without_previous_announcement(sample_result):
     trimmed = {**result, "actuals": result["actuals"].loc[result["actuals"]["quarter"] != "2026Q3"]}
     window = backend.consensus_window(view, trimmed)
     assert window["start"] == "2026-10-01" and window["start_basis"] == backend.WINDOW_BASIS_QUARTER_START
-    assert any("2026Q3" in note and "actuals.csv" in note for note in window["notes"])
+    assert any("2026년 3분기" in note and "실적 발표일 자료 없음" in note for note in window["notes"])
+    assert all("actuals.csv" not in note for note in window["notes"])
     none = backend.consensus_window(view, None)  # 예측 결과가 없어도 분기 첫날로 동작
     assert none["start"] == "2026-10-01" and none["end"] == "2026-12-04"
 
@@ -610,11 +629,11 @@ def test_cw04_no_extension_after_last_data(sample_result):
     """컨센서스 선은 자료 마지막 날에서 끝난다 (예측 실행일까지 평평한 선을 잇지 않음)."""
     view, result, _ = _view_and_result(sample_result)
     timeline = backend.consensus_timeline_table(view, None, result)
-    consensus = timeline.loc[timeline["kind"] == "컨센서스"]
+    consensus = timeline.loc[timeline["kind"] == backend.KIND_CONSENSUS]
     assert consensus["date"].max() == "2026-11-18" < result["as_of"]
     assert consensus["date"].min() == "2026-10-28" and len(consensus) == 16
     assert consensus["revenue_trillion"].between(116.3, 127.7).all()  # 기간 전체(FQ4~)는 48조부터라 축이 넓었다
-    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    alt_rows = timeline.loc[timeline["kind"] == backend.KIND_ALT]
     assert alt_rows["date"].tolist() == ["2026-10-28", "2026-12-04"]
 
 
@@ -626,7 +645,7 @@ def test_cw05_reports_outside_window_stay_out_of_chart(sample_result):
         "report_revenue_krw": [118e12, 125e12],
     })}
     timeline = backend.consensus_timeline_table(view, reports_view, result)
-    assert timeline.loc[timeline["kind"] == "증권사", "name"].tolist() == ["B증권"]
+    assert timeline.loc[timeline["kind"] == backend.KIND_BROKER, "name"].tolist() == ["B증권"]
     assert timeline["date"].is_monotonic_increasing
 
 
@@ -638,7 +657,9 @@ def test_cw06_record_table_uses_window(sample_result):
     assert len(rows) == 16 and rows["consensus_date"].iloc[0] == "2026-10-28"
     pd.testing.assert_frame_equal(view["history"], before)
     shown = backend.consensus_display_table(rows)
-    assert len(shown) == 16 and list(shown.columns) == ["기준일", "컨센서스(조 원)", "출처"]
+    assert len(shown) == 16 and list(shown.columns) == ["기준일", "증권가 예상 평균(조 원)", "출처"]
+    assert set(shown["출처"]) == {backend.CONSENSUS_SOURCE_LABEL}
+    assert all("FQ1" not in value for value in shown["출처"])
     assert len(backend.consensus_window_history(None, result)) == 0
 
 
@@ -682,7 +703,7 @@ def test_cw08b_timepoint_note(tmp_path):
     _write(tmp_path / "consensus.csv", HEADER + ROW_1120)
     view = backend.run_consensus({**FC, "months_available": 1}, "2026-12-20", tmp_path)
     assert (view["timepoint"], view["timepoint_by_date"]) == ("t1", "t2")
-    assert view["timepoint_note"] == "예측 실행일 기준으로는 t2 시점인데 수출이 1개월만 반영됨 → 수출 CSV 갱신 확인"
+    assert view["timepoint_note"] == "예측 실행일 기준으로는 수출 2개월 반영 시점인데 1개월만 반영됨 → 수출 CSV 갱신 확인"
 
 
 def test_cw09_as_of_before_previous_announcement(sample_result):
@@ -690,7 +711,8 @@ def test_cw09_as_of_before_previous_announcement(sample_result):
     view, result, _ = _view_and_result(sample_result)
     early = {**view, "as_of": "2026-10-20"}
     window = backend.consensus_window(early, result)
-    assert window["start"] > window["end"] and any("아직 FQ1이 아님" in note for note in window["notes"])
+    assert window["start"] > window["end"] and any("아직 추이 집계 시작 전" in note for note in window["notes"])
+    assert all("FQ1" not in note for note in window["notes"])
     assert len(backend.consensus_timeline_table(early, None, result)) == 0
 
 
@@ -722,3 +744,45 @@ def test_cs41_quarter_track_handles_missing_forecast_and_consensus(sample_result
 def test_cs42_t3_date_rejects_invalid_quarter():
     with pytest.raises(ValueError, match="분기 형식 오류"):
         backend.t3_date("2026Q5")
+
+
+def test_cw10_timeline_chart_meta_normal_and_edge_cases():
+    """timeline_chart_meta: 정상(최고/최저 2곳), 1곳, 하루뿐인 자료, 0행, 날짜 없음 경계를 확인한다."""
+    timeline = pd.DataFrame([
+        {"kind": backend.KIND_CONSENSUS, "name": backend.KIND_CONSENSUS, "date": "2026-10-28", "revenue_trillion": 120.0},
+        {"kind": backend.KIND_CONSENSUS, "name": backend.KIND_CONSENSUS, "date": "2026-11-18", "revenue_trillion": 127.4},
+        {"kind": backend.KIND_BROKER, "name": "유안타증권", "date": "2026-11-10", "revenue_trillion": 147.1},
+        {"kind": backend.KIND_BROKER, "name": "대신증권", "date": "2026-11-12", "revenue_trillion": 125.4},
+        {"kind": backend.KIND_BROKER, "name": "한국투자증권", "date": "2026-11-15", "revenue_trillion": 130.0},
+        {"kind": backend.KIND_ALT, "name": backend.KIND_ALT, "date": "2026-10-28", "revenue_trillion": 131.7},
+        {"kind": backend.KIND_ALT, "name": backend.KIND_ALT, "date": "2026-12-19", "revenue_trillion": 131.7},
+    ])
+    window = {"start": "2026-10-28", "end": "2026-12-19", "last_data_date": "2026-11-18"}
+    meta = backend.timeline_chart_meta(timeline, window)
+    assert set(meta.keys()) == {"start", "end", "x_start", "x_end", "broker_count", "major_brokers"}
+    assert (meta["start"], meta["end"]) == ("2026-10-28", "2026-11-18")  # 알트 가로선(12-19) 제외
+    assert (meta["x_start"], meta["x_end"]) == ("2026-10-28", "2026-11-19")
+    assert meta["broker_count"] == 3
+    assert [item["label"] for item in meta["major_brokers"]] == ["유안타증권 (147.1조)", "대신증권 (125.4조)"]
+
+    # 증권사 1곳 + 하루뿐인 자료 -> 라벨 1개, X축은 시작 하루 전부터
+    one_day = pd.DataFrame([
+        {"kind": backend.KIND_BROKER, "name": "A증권", "date": "2026-11-10", "revenue_trillion": 130.0},
+    ])
+    meta_one = backend.timeline_chart_meta(one_day, {"start": "2026-11-10", "end": "2026-11-10"})
+    assert (meta_one["x_start"], meta_one["x_end"]) == ("2026-11-09", "2026-11-11")
+    assert meta_one["broker_count"] == 1
+    assert [item["label"] for item in meta_one["major_brokers"]] == ["A증권 (130.0조)"]
+
+    # 0행 표 + window 날짜 있음
+    empty = pd.DataFrame(columns=["kind", "name", "date", "revenue_trillion"])
+    meta_empty = backend.timeline_chart_meta(empty, {"start": "2026-10-28", "end": "2026-12-19"})
+    assert (meta_empty["start"], meta_empty["end"]) == ("2026-10-28", "2026-12-19")
+    assert (meta_empty["x_start"], meta_empty["x_end"]) == ("2026-10-28", "2026-12-20")
+    assert meta_empty["broker_count"] == 0 and meta_empty["major_brokers"] == []
+
+    # 0행 표 + window에도 날짜 없음 -> 네 날짜 키 모두 ""
+    meta_none = backend.timeline_chart_meta(empty, {"start": None, "end": None})
+    assert meta_none == {
+        "start": "", "end": "", "x_start": "", "x_end": "", "broker_count": 0, "major_brokers": [],
+    }

@@ -12,8 +12,11 @@ maxUploadSize = 5
 base = "light"
 primaryColor = "#2563EB"
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F6F8FA"
-textColor = "#1F2937"
+secondaryBackgroundColor = "#F1F5F9"
+textColor = "#111827"
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 700
+headingFontWeights = [700, 700, 650, 600]
 font = "sans serif"
 
 [client]

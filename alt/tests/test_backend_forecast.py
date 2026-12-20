@@ -114,19 +114,100 @@ def test_f05_run_forecast_with_missing_transcript_or_history(tmp_path, monkeypat
     assert calls == [llm_module.BRIEF_MARKER, llm_module.GUIDANCE_MARKER]
 
 
-def test_tq01_target_quarters_include_current_and_latest_complete(tmp_path):
+def test_tq01_target_quarters_return_only_forecastable_by_default(tmp_path, monkeypatch):
+    """C1-5t/C1-5: 기본 대상 분기 목록의 모든 분기는 run_forecast status가 ok여야 한다 (2024년 4개 분기 제외)."""
     data = _data_dir(tmp_path)
+    monkeypatch.setattr(llm_module, "USE_MOCK", True)
 
     quarters = backend.list_target_quarters(data, today=date(2026, 12, 10))
 
-    assert len(quarters) == 12
-    assert quarters[0] == "2026Q4" and quarters[-1] == "2024Q1"
+    assert len(quarters) == 8
+    assert quarters[0] == "2026Q4" and quarters[-1] == "2025Q1"
+    assert not any(quarter.startswith("2024Q") for quarter in quarters)
     assert backend.default_target_quarter(data, today=date(2026, 12, 10)) == "2026Q4"
+    for quarter in quarters:
+        result = backend.run_forecast(quarter, data_dir=data, today=TODAY)
+        assert result["status"] == "ok", f"{quarter}: {result['status']}"
+
+    all_quarters = backend.list_target_quarters(data, today=date(2026, 12, 10), forecastable_only=False)
+    assert len(all_quarters) == 12
+    assert all_quarters[0] == "2026Q4" and all_quarters[-1] == "2024Q1"
 
 
 def test_tq02_target_quarters_fall_back_to_current_quarter(tmp_path):
     assert backend.list_target_quarters(tmp_path, today=date(2026, 12, 10)) == ["2026Q4"]
     assert backend.default_target_quarter(tmp_path, today=date(2026, 12, 10)) == "2026Q4"
+
+
+def test_tq03_target_quarters_fall_back_when_no_forecastable_or_actuals_unreadable(tmp_path):
+    """예측 가능 분기가 0개이거나 actuals.csv를 읽을 수 없으면 전체 목록으로 안전 폴백한다."""
+    data = _data_dir(tmp_path)
+    # 1) actuals.csv를 3개 분기로 줄여 예측 가능 분기 0개 -> 전체 목록 폴백
+    actuals_lines = (data / "actuals.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    (data / "actuals.csv").write_text("".join(actuals_lines[:4]), encoding="utf-8")
+    fallback_zero = backend.list_target_quarters(data, today=date(2026, 12, 10))
+    assert len(fallback_zero) == 12 and fallback_zero[0] == "2026Q4" and fallback_zero[-1] == "2024Q1"
+    assert backend.default_target_quarter(data, today=date(2026, 12, 10)) == "2026Q4"
+
+    # 2) actuals.csv 형식 오류(읽기 불가) -> 예외 없이 전체 목록 폴백
+    (data / "actuals.csv").write_text("quarter,revenue_krw,announced_date\n2026Q1,52조,2026-04-23\n", encoding="utf-8")
+    fallback_broken = backend.list_target_quarters(data, today=date(2026, 12, 10))
+    assert len(fallback_broken) == 12 and fallback_broken[0] == "2026Q4" and fallback_broken[-1] == "2024Q1"
+    assert backend.default_target_quarter(data, today=date(2026, 12, 10)) == "2026Q4"
+
+    # 3) actuals.csv 삭제(파일 없음) -> 예외 없이 전체 목록 폴백
+    (data / "actuals.csv").unlink()
+    fallback_missing = backend.list_target_quarters(data, today=date(2026, 12, 10))
+    assert len(fallback_missing) == 12 and fallback_missing[0] == "2026Q4" and fallback_missing[-1] == "2024Q1"
+    assert backend.default_target_quarter(data, today=date(2026, 12, 10)) == "2026Q4"
+
+
+def test_tq04_default_target_quarter_prefers_latest_forecastable_and_shares_helper(tmp_path, monkeypatch):
+    """최근 분기에 환율이 없으면 그 직전 예측 가능 분기를 기본값으로 고르고, list/default가 판정을 공유한다."""
+    data = _data_dir(tmp_path)
+    fx = pd.read_csv(data / "fx.csv", dtype=str)
+    fx.loc[fx["date"] < "2026-10-01"].to_csv(data / "fx.csv", index=False)
+
+    calls = []
+    real_estimate = backend.forecaster.estimate_revenue
+
+    def spy_estimate(*args, **kwargs):
+        calls.append(args[2])
+        return real_estimate(*args, **kwargs)
+
+    monkeypatch.setattr(backend.forecaster, "estimate_revenue", spy_estimate)
+    quarters = backend.list_target_quarters(data, today=date(2026, 12, 10))
+    after_list = len(calls)
+    default = backend.default_target_quarter(data, today=date(2026, 12, 10))
+
+    assert quarters[0] == "2026Q3" and "2026Q4" not in quarters
+    assert default == "2026Q3"
+    assert len(calls) == after_list  # default_target_quarter가 estimate_revenue를 다시 계산하지 않음
+
+
+def test_tq05_quarter_reflected_months_text_formats_complete_months():
+    def make_exports(month_regions):
+        return pd.DataFrame(
+            [{"ym": ym, "region": region, "export_usd": 100.0} for ym, region in month_regions]
+        )
+
+    one = make_exports([("2026-10", "이천시"), ("2026-10", "청주시"), ("2026-11", "이천시")])
+    two = make_exports([("2026-10", "이천시"), ("2026-10", "청주시"), ("2026-11", "이천시"), ("2026-11", "청주시")])
+    three = make_exports([
+        ("2026-07", "이천시"), ("2026-07", "청주시"),
+        ("2026-08", "이천시"), ("2026-08", "청주시"),
+        ("2026-09", "이천시"), ("2026-09", "청주시"),
+    ])
+    gap = make_exports([("2026-10", "이천시"), ("2026-10", "청주시"), ("2026-12", "이천시"), ("2026-12", "청주시")])
+    incomplete = make_exports([("2026-10", "이천시")])
+
+    assert backend.quarter_reflected_months_text(one, "2026Q4") == "10월 반영"
+    assert backend.quarter_reflected_months_text(two, "2026Q4") == "10~11월 반영"
+    assert backend.quarter_reflected_months_text(three, "2026Q3") == "7~9월 반영"
+    assert backend.quarter_reflected_months_text(gap, "2026Q4") == "10, 12월 반영"
+    assert backend.quarter_reflected_months_text(incomplete, "2026Q4") == "-"
+    assert backend.quarter_reflected_months_text(one, "2026Q5") == "-"
+    assert backend.quarter_reflected_months_text(pd.DataFrame(columns=["ym", "region"]), "2026Q4") == "-"
 
 
 def test_v01_display_helpers_format_values_and_empty_tables():
@@ -135,19 +216,52 @@ def test_v01_display_helpers_format_values_and_empty_tables():
     )
     quarterly = pd.DataFrame([{"quarter": "2026Q4", "export_usd": 3.65e9, "months_available": 1, "fx_avg": 1450.0}])
     history = pd.DataFrame(
-        [{
-            "quarter": "2026Q4", "as_of": "2026-12-04", "estimate_krw": 104.6e12,
-            "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
-            "ratio_used": None, "months_available": 1, "status": "ok",
-        }]
+        [
+            {
+                "quarter": "2026Q4", "as_of": "2026-12-04", "estimate_krw": 104.6e12,
+                "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
+                "ratio_used": None, "months_available": 1, "status": "ok",
+            },
+            {
+                "quarter": "2024Q1", "as_of": "2026-12-04", "estimate_krw": None,
+                "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
+                "ratio_used": None, "months_available": 3, "status": "insufficient_history",
+            },
+        ]
     )
 
     assert backend.exports_display_table(exports).loc[0, "수출(억 달러)"] == "60.00"
-    assert backend.quarterly_display_table(quarterly).loc[0, "평균 환율(원)"] == "1,450.00"
+    shown_quarterly = backend.quarterly_display_table(quarterly)
+    assert list(shown_quarterly.columns) == ["분기", "수출(억 달러)", "반영된 수출 개월", "평균 환율(원)"]
+    assert shown_quarterly.loc[0, "분기"] == "2026년 4분기"
+    assert shown_quarterly.loc[0, "평균 환율(원)"] == "1,450.00"
     shown_history = backend.history_display_table(history)
-    assert shown_history.loc[0, "예상 매출(조 원)"] == "104.6"
+    assert list(shown_history.columns) == [
+        "분기", "실행일", "알트 예상 매출(조 원)", "하한(조 원)", "상한(조 원)",
+        "지난 분기 대비", "수출 대비 매출 배수", "반영된 수출 개월", "상태",
+    ]
+    assert shown_history.loc[0, "분기"] == "2026년 4분기"
+    assert shown_history.loc[0, "알트 예상 매출(조 원)"] == "104.6"
     assert shown_history.loc[0, "하한(조 원)"] == "-"
+    assert shown_history["상태"].tolist() == ["예측 완료", "과거 실적 부족"]
+    assert not ({"ok", "insufficient_history", "no_data"} & set(shown_history["상태"]))
     assert backend.exports_display_table(exports.iloc[0:0]).empty
+
+
+def test_v02_quarter_text_and_display_constants():
+    assert backend.quarter_text("2026Q4") == "2026년 4분기"
+    assert backend.quarter_text("2023Q1~2026Q2") == "2023년 1분기~2026년 2분기"
+    assert backend.quarter_text("2026년 4분기") == "2026년 4분기"
+    assert backend.quarter_text(None) == "-"
+    assert backend.quarter_text("2026Q5") == "2026Q5"
+    assert backend.quarter_text("２０２６Q4") == "２０２６Q4"
+    assert backend.KIND_CONSENSUS == "증권가 예상 평균"
+    assert backend.KIND_BROKER == "개별 증권사"
+    assert backend.KIND_ALT == "알트 예상 매출"
+    assert backend.REPORTS_NOTE_COLUMN == "유의 사항"
+    assert backend.REPORTS_CHECKED_COLUMN == "확인"
+    assert backend.CONSENSUS_SOURCE_LABEL == "FnGuide"
+    assert backend.WIDE_BAND_PCTP == 30.0
 
 
 def test_ck01_check_api_reports_failures_without_writing_files(tmp_path, monkeypatch):
