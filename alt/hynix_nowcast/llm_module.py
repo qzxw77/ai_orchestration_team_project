@@ -137,10 +137,11 @@ BRIEF_MARKUP_PATTERN = re.compile(
 # LLM 응답이 형식을 어기거나 facts에 없는 숫자를 쓰면 이 문장 틀로 대신한다 (mock도 같은 틀을 쓴다)
 # 개조식(명사형 종결) 항목 3개. 화면은 항목마다 한 줄씩 글머리표로 보여 준다
 BRIEF_TEMPLATES = (
-    "{quarter} 예상 매출 {estimate} (범위 {range}) · 직전 분기 대비 {qoq}",
-    "근거: 수출 {months} 반영 × 최근 4개 분기 매출/수출 비율로 정한 적용 비율 {ratio}",
-    "최근 월 이천·청주 메모리 수출 전년 동월 대비 {export_yoy} (이상치 판정 {anomaly}) · 가이던스 비교 {consistency}",
+    "{quarter} 예상 매출 {estimate} (범위 {range}), 지난 분기 대비 {qoq}",
+    "근거: 수출 {months} 반영 × 최근 4개 분기 실적으로 정한 수출 대비 매출 배수 {ratio}",
+    "최근 월 이천, 청주 메모리 수출 전년 동월 대비 {export_yoy} (급등락 여부 {anomaly}), 회사 전망 비교 {consistency}",
 )
+CONSISTENCY_DISPLAY = {"판단불가": "판단 불가"}
 # 브리프 항목을 잇는 구분자 (화면은 이 구분자로 나눠 글머리표 목록으로 그린다)
 BRIEF_ITEM_SEPARATOR = "\n"
 
@@ -643,12 +644,26 @@ def _brief_detail(brief: str, llm_status: str, used_fallback: bool = False, usag
     }
 
 
+def _format_quarter_text(value: object) -> str:
+    """'YYYYQn' 분기 문자열을 화면과 같은 'YYYY년 N분기'로 바꾼다 (backend를 import하지 않는다)."""
+    text = _text_or_unavailable(value)
+    if text != FACT_UNAVAILABLE and QUARTER_PATTERN.fullmatch(text):
+        return f"{text[:4]}년 {text[5]}분기"
+    return text
+
+
+def _format_consistency_text(value: object) -> str:
+    """가이던스 비교 상태를 화면 표기('일치', '불일치', '판단 불가')로 통일한다."""
+    text = _text_or_unavailable(value)
+    return CONSISTENCY_DISPLAY.get(text, text)
+
+
 def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[str, str]:
     """세 결과 dict에서 LLM에 넘길 facts(표시용 문자열 9개)를 만든다. 화면에서도 같은 표기를 쓸 수 있다.
 
     Returns:
         FACT_KEYS를 모두 가진 새 dict. 값이 없으면 "확인 불가".
-        예: {"quarter": "2026Q4", "estimate": "26.1조 원", "range": "24.4~27.8조 원", "qoq": "+16.5%",
+        예: {"quarter": "2026년 4분기", "estimate": "26.1조 원", "range": "24.4~27.8조 원", "qoq": "+16.5%",
              "months": "2개월", "ratio": "1.50", "export_yoy": "+40.0%", "anomaly": "정상", "consistency": "일치"}
     """
     forecast = forecast if isinstance(forecast, dict) else {}
@@ -658,7 +673,7 @@ def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[
     months = forecast.get("months_available")
     ratio = _finite_number(forecast.get("ratio_used"))
     return {
-        "quarter": _text_or_unavailable(forecast.get("quarter")),
+        "quarter": _format_quarter_text(forecast.get("quarter")),
         "estimate": _format_trillion(forecast.get("estimate_krw")),
         "range": (
             f"{lower / KRW_PER_TRILLION:.1f}~{upper / KRW_PER_TRILLION:.1f}조 원"
@@ -670,7 +685,7 @@ def build_brief_facts(forecast: dict, anomaly: dict, consistency: dict) -> dict[
         "ratio": f"{ratio:.2f}" if ratio is not None else FACT_UNAVAILABLE,
         "export_yoy": _format_signed_pct(anomaly.get("yoy_pct")),
         "anomaly": _text_or_unavailable(anomaly.get("reason")),
-        "consistency": _text_or_unavailable(consistency.get("status")),
+        "consistency": _format_consistency_text(consistency.get("status")),
     }
 
 

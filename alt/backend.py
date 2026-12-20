@@ -572,7 +572,7 @@ def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None
 # =============================================================================
 # 검증 기준 문서의 평가 시점 t3 = 분기 종료 다음 달 16일. 컨센서스는 그 전날까지의 마지막 값(직전 영업일)을 쓴다
 T3_DAY = 16
-POSTHOC_NOTE = "사후 재계산"
+POSTHOC_NOTE = "실적 발표 뒤 다시 계산"
 
 
 def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR, actuals: pd.DataFrame | None = None) -> dict:
@@ -623,7 +623,7 @@ def run_consensus(forecast: dict, as_of: str, data_dir: Path = DEFAULT_DATA_DIR,
         "consensus_date": consensus["consensus_date"] or "-",
         "source": consensus["source"] or "-",
         "gap": _pct_text(comparison["gap_pct"]),
-        "band_width": "-" if band is None else f"{band:.1f}%p",
+        "band_width": "-" if band is None else f"{band:.1f}%",
         "verdict": comparison["verdict"],
         "timepoint": timepoint or "-",
         "actual_error": _pct_text(actual["error_pct"]),
@@ -888,7 +888,7 @@ def consensus_window(consensus_view: dict | None, forecast_result: dict | None) 
     notes: list[str] = []
     if previous_announced is None:
         start, basis = f"{_quarter_months(quarter)[0]}-01", WINDOW_BASIS_QUARTER_START
-        notes.append(f"직전 분기({previous}) 실적 발표일이 actuals.csv에 없음 → 분기 첫날부터 표시")
+        notes.append(f"직전 분기({quarter_text(previous)}) 실적 발표일 자료 없음 → 분기 첫날부터 표시")
     else:
         start, basis = previous_announced, WINDOW_BASIS_PREVIOUS
     end = as_of if announced is None else min(as_of, _shift_date(announced, -1))
@@ -897,13 +897,13 @@ def consensus_window(consensus_view: dict | None, forecast_result: dict | None) 
     last = str(rows["consensus_date"].iloc[-1]) if len(rows) else None
     posthoc = announced is not None and announced <= as_of
     if start > end:
-        notes.append(f"예측 실행일({as_of})이 직전 분기 실적 발표 전 → 이 분기가 아직 FQ1이 아님")
+        notes.append(f"예측 실행일({as_of})이 직전 분기 실적 발표 전 → 아직 추이 집계 시작 전")
     elif last is None:
-        notes.append(f"{start}~{end} 컨센서스 자료 없음 (convert_fnguide.py로 다시 변환)")
+        notes.append(f"{start}~{end} 증권가 예상 평균 자료 없음 (자료 반영 전)")
     elif last < end:
-        notes.append(f"컨센서스 자료 마지막 날 {last} → 그 뒤로 선을 잇지 않음 (최신 엑셀로 다시 변환하면 늘어남)")
+        notes.append(f"증권가 예상 자료 마지막 날 {last} → 그 뒤로 선을 잇지 않음 (이후 자료 반영 전)")
     if posthoc:
-        notes.append(f"실적 발표({announced}) 전날까지 표시, 알트 값은 지금 자료로 다시 계산한 {POSTHOC_NOTE} 값")
+        notes.append(f"실적 발표({announced}) 전날까지 표시, 알트 값은 {POSTHOC_NOTE}한 값")
     window.update(
         start=start, end=end, start_basis=basis, announced_date=announced, posthoc=posthoc,
         last_data_date=last, points=int(len(rows)), notes=notes,
@@ -939,8 +939,8 @@ def consensus_timeline_table(
     시그니처는 리포트 브랜치와 같다 (리포트가 없으면 reports_view=None).
 
     Returns:
-        열이 kind("컨센서스", "증권사", "알트 추정"), name, date(str "YYYY-MM-DD"), revenue_trillion(float)인 새 DataFrame.
-        날짜 오름차순. 기간 안에 컨센서스와 리포트가 모두 없으면 0행.
+        열이 kind(KIND_CONSENSUS, KIND_BROKER, KIND_ALT), name, date(str "YYYY-MM-DD"),
+        revenue_trillion(float)인 새 DataFrame. 날짜 오름차순. 기간 안에 증권가 예상과 리포트가 모두 없으면 0행.
     """
     columns = ["kind", "name", "date", "revenue_trillion"]
     window = consensus_window(consensus_view, forecast_result)
@@ -948,18 +948,18 @@ def consensus_timeline_table(
         return pd.DataFrame(columns=columns)
     rows: list[dict] = []
     for record in consensus_window_history(consensus_view, forecast_result).to_dict("records"):
-        rows.append({"kind": "컨센서스", "name": "매출 컨센서스", "date": str(record["consensus_date"]),
+        rows.append({"kind": KIND_CONSENSUS, "name": KIND_CONSENSUS, "date": str(record["consensus_date"]),
                      "revenue_trillion": float(record["consensus_revenue_krw"]) / KRW_PER_TRILLION})
     if reports_view is not None:
         reports = _rows_between(reports_view["table"], "published_date", window["start"], window["end"])
         for record in reports.to_dict("records"):
-            rows.append({"kind": "증권사", "name": str(record["broker"]), "date": str(record["published_date"]),
+            rows.append({"kind": KIND_BROKER, "name": str(record["broker"]), "date": str(record["published_date"]),
                          "revenue_trillion": float(record["report_revenue_krw"]) / KRW_PER_TRILLION})
     if rows and isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
         estimate = forecast_result["forecast"]["estimate_krw"] / KRW_PER_TRILLION
-        name = f"알트 추정 ({POSTHOC_NOTE})" if window["posthoc"] else "알트 추정"
+        name = f"{KIND_ALT} ({POSTHOC_NOTE})" if window["posthoc"] else KIND_ALT
         for when in (window["start"], window["end"]):
-            rows.append({"kind": "알트 추정", "name": name, "date": when, "revenue_trillion": float(estimate)})
+            rows.append({"kind": KIND_ALT, "name": name, "date": when, "revenue_trillion": float(estimate)})
     table = pd.DataFrame(rows, columns=columns)
     return table.sort_values(["date", "kind"], kind="stable").reset_index(drop=True)
 
@@ -994,8 +994,9 @@ def _timepoint_note(by_months: str | None, by_date: str | None, months_available
     """반영 개월 수로 정한 시점이 날짜로 정한 시점보다 이르면 수출 자료 갱신을 안내하는 문장. 맞으면 None."""
     if by_date is None or TIMEPOINT_ORDER.get(by_months or "", 0) >= TIMEPOINT_ORDER[by_date]:
         return None
+    expected_months = TIMEPOINT_ORDER[by_date]
     months = months_available if isinstance(months_available, int) and not isinstance(months_available, bool) else 0
-    return f"예측 실행일 기준으로는 {by_date} 시점인데 수출이 {months}개월만 반영됨 → 수출 CSV 갱신 확인"
+    return f"예측 실행일 기준으로는 수출 {expected_months}개월 반영 시점인데 {months}개월만 반영됨 → 수출 CSV 갱신 확인"
 
 
 def trillion_text(value: object) -> str:
@@ -1268,8 +1269,8 @@ def revenue_comparison_table(
     """증권사 추정, 컨센서스, 알트 추정을 한 표로 모은다 (화면 비교 차트용, 계산과 저장에 쓰지 않는다).
 
     Returns:
-        열이 kind("증권사", "컨센서스", "알트 추정"), name, revenue_trillion(float), export_100m_usd(float, 없으면 NaN),
-        date(str)인 새 DataFrame. 매출 오름차순.
+        열이 kind(KIND_BROKER, KIND_CONSENSUS, KIND_ALT), name, revenue_trillion(float),
+        export_100m_usd(float, 없으면 NaN), date(str)인 새 DataFrame. 매출 오름차순.
     """
     export = export_conversion(forecast_result)
     factor = export["krw_per_export_usd"]
@@ -1291,12 +1292,12 @@ def revenue_comparison_table(
 
     if reports_view is not None:
         for record in reports_view["table"].to_dict("records"):
-            add("증권사", str(record["broker"]), record["report_revenue_krw"], str(record["published_date"]))
+            add(KIND_BROKER, str(record["broker"]), record["report_revenue_krw"], str(record["published_date"]))
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
-        add("컨센서스", "매출 컨센서스", consensus["consensus_revenue_krw"], consensus["consensus_date"])
+        add(KIND_CONSENSUS, KIND_CONSENSUS, consensus["consensus_revenue_krw"], consensus["consensus_date"])
     if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
-        add("알트 추정", "알트 추정", forecast_result["forecast"]["estimate_krw"], forecast_result.get("as_of", ""))
+        add(KIND_ALT, KIND_ALT, forecast_result["forecast"]["estimate_krw"], forecast_result.get("as_of", ""))
     table = pd.DataFrame(rows, columns=["kind", "name", "revenue_trillion", "export_100m_usd", "date"])
     return table.sort_values("revenue_trillion", kind="stable").reset_index(drop=True)
 
@@ -1322,7 +1323,7 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
         f"최고 {high['broker']} {_krw_text(high['report_revenue_krw'])}, 최저 {low['broker']} {_krw_text(low['report_revenue_krw'])}"
     ]
     spread = (summary["max_krw"] - summary["min_krw"]) / summary["mean_krw"] * 100
-    items.append(f"증권사 간 추정 차이(최고-최저) 평균 대비 {spread:.1f}%p")
+    items.append(f"증권사 예상치 차이(최고-최저): 평균의 {spread:.1f}%")
     if consensus_view is not None and len(consensus_view["history"]) > 0:
         matched = [
             (record["report_revenue_krw"], _consensus_as_of(consensus_view["history"], record["published_date"]))
@@ -1333,31 +1334,39 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
             above = sum(1 for revenue, value in compared if revenue > value)
             mean_gap = sum((revenue / value - 1) * 100 for revenue, value in compared) / len(compared)
             trend = (
-                "컨센서스보다 높은 쪽" if mean_gap > 0 else "컨센서스보다 낮은 쪽" if mean_gap < 0 else "컨센서스와 같은 수준"
+                f"{KIND_CONSENSUS}보다 높은 쪽"
+                if mean_gap > 0
+                else f"{KIND_CONSENSUS}보다 낮은 쪽"
+                if mean_gap < 0
+                else f"{KIND_CONSENSUS}과 같은 수준"
             )
             items.append(
-                f"발간일 컨센서스 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
-                f"→ 증권사 최신 추정이 {trend}"
+                f"발간일 {KIND_CONSENSUS} 대비: {len(compared)}건 중 {above}건 상회, 평균 {_pct_text(mean_gap)} "
+                f"→ 증권사 최신 예상이 {trend}"
             )
     if consensus_view is not None and consensus_view["consensus"]["status"] == "ok":
         consensus = consensus_view["consensus"]
         gap = (summary["mean_krw"] / consensus["consensus_revenue_krw"] - 1) * 100
         direction = "높음" if gap > 0 else "낮음" if gap < 0 else "같음"
         note = (
-            " (컨센서스 기준일이 최신 리포트보다 이전 → 컨센서스 자료 갱신 확인 필요)"
+            f" ({KIND_CONSENSUS} 기준일이 최신 리포트보다 이전)"
             if consensus["consensus_date"] < summary["latest_date"] else ""
         )
         items.append(
-            f"리포트 평균 vs 컨센서스({consensus['consensus_date']}, {_krw_text(consensus['consensus_revenue_krw'])}): "
+            f"리포트 평균 vs {KIND_CONSENSUS}({consensus['consensus_date']}, {_krw_text(consensus['consensus_revenue_krw'])}): "
             f"{_pct_text(gap)} → 리포트가 {direction}{note}"
         )
     if isinstance(forecast_result, dict) and forecast_result.get("status") == forecaster.FORECAST_STATUS_OK:
         estimate = forecast_result["forecast"]["estimate_krw"]
         gap = (estimate / summary["mean_krw"] - 1) * 100
-        inside = summary["min_krw"] <= estimate <= summary["max_krw"]
+        if estimate < summary["min_krw"]:
+            position = f"가장 낮은 리포트({_krw_text(summary['min_krw'])})보다 낮음"
+        elif estimate > summary["max_krw"]:
+            position = f"가장 높은 리포트({_krw_text(summary['max_krw'])})보다 높음"
+        else:
+            position = "리포트 범위 안"
         items.append(
-            f"알트 추정 {_krw_text(estimate)}, 리포트 평균 대비 {_pct_text(gap)}, "
-            f"리포트 범위 {'안' if inside else '밖'}"
+            f"{KIND_ALT} {_krw_text(estimate)}, 리포트 평균 대비 {_pct_text(gap)}, {position}"
         )
     actual = _actual_record(
         forecast_result.get("actuals") if isinstance(forecast_result, dict) else None, reports_view.get("quarter")
@@ -1374,10 +1383,12 @@ def reports_highlights(reports_view: dict, consensus_view: dict | None, forecast
         if found
     ]
     if flagged:
-        items.append(f"숫자 점검 필요 {len(flagged)}건: {', '.join(flagged)} (표의 '점검' 열, 원문에서 단위와 분기 확인)")
+        items.append(
+            f"다른 증권사와 차이가 큰 예상 {len(flagged)}건: {', '.join(flagged)} (표의 '{REPORTS_NOTE_COLUMN}' 열 참고)"
+        )
     unchecked = reports_view.get("unchecked", 0)
     if unchecked:
-        items.append(f"원문 대조 전 리포트 {unchecked}건 포함 (checked_by {data_loader.CHECK_PENDING})")
+        items.append(f"추가 확인 예정 리포트 {unchecked}건 포함 (원문 최종 확인 진행 중)")
     return items
 
 

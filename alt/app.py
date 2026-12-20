@@ -110,11 +110,6 @@ def _format_consistency_ko(status: object) -> str:
     return _CONSISTENCY_LABELS.get(text, text)
 
 
-def _format_pct_text(text: object) -> str:
-    """기준값 대비 비율에 잘못 쓰인 '%p' 표기를 '%'로 교정한다."""
-    return str(text).replace("%p", "%")
-
-
 def _render_sidebar_glossary() -> None:
     """사이드바 최하단에 접이식 용어 사전을 한 번만 그린다."""
     with st.sidebar:
@@ -739,10 +734,10 @@ def render_consensus(result: dict | None) -> None:
     if view["timepoint"] in _TIMEPOINT_NOTES:
         lines.append(f"- 반영 시점: {_TIMEPOINT_NOTES[view['timepoint']]}")
     if view["timepoint_note"]:
-        lines.append(f"- 주의: {_simplify_timepoint_note(view['timepoint_note'])}")
+        lines.append(f"- 주의: {view['timepoint_note']}")
     if comparison["wide_band"]:
         lines.append(
-            f"- 주의: 예상 범위가 넓음 (상하한 차이가 예상 매출의 {_format_pct_text(facts['band_width'])}) → 판정은 참고용"
+            f"- 주의: 예상 범위가 넓음 (상하한 차이가 예상 매출의 {facts['band_width']}) → 판정은 참고용"
         )
     actual = view["actual"]
     if actual["status"] == "ok":
@@ -757,15 +752,6 @@ def render_consensus(result: dict | None) -> None:
     records = backend.consensus_display_table(backend.consensus_window_history(view, result))
     with st.expander(_consensus_records_label(window)):
         st.dataframe(records, hide_index=True)
-
-
-def _simplify_timepoint_note(note: str) -> str:
-    """시점 불일치 안내에서 t1/t2/t3 내부 기호를 쉬운 표현으로 바꾼다."""
-    return (
-        note.replace("t1 시점", "수출 1개월 반영 시점")
-        .replace("t2 시점", "수출 2개월 반영 시점")
-        .replace("t3 시점", "수출 3개월 반영 시점")
-    )
 
 
 def _consensus_records_label(window: dict | None) -> str:
@@ -822,12 +808,8 @@ def _show_consensus_band(view: dict, result: dict) -> None:
     st.altair_chart((bar + dots).properties(height=90), width="stretch")
 
 
-_TIMELINE_KINDS = ["컨센서스", "알트 추정", "증권사"]
+_TIMELINE_KINDS = [backend.KIND_CONSENSUS, backend.KIND_ALT, backend.KIND_BROKER]
 _TIMELINE_COLORS = [_COLOR_CONSENSUS, _COLOR_ALT, _COLOR_BROKER]  # 그래프에 있는 종류만 범례에 넣는다
-_TIMELINE_LEGEND_EXPR = (
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : "
-    "datum.label == '알트 추정' ? '알트 예상 매출' : '개별 증권사'"
-)
 
 
 def _shift_iso_date(iso_date: str, days: int) -> str:
@@ -852,7 +834,7 @@ def _timeline_display_bounds(timeline: object, window: dict) -> tuple[str, str, 
     data_dates = [
         str(when)
         for kind, when in zip(timeline["kind"], timeline["date"])
-        if kind != "알트 추정" and when
+        if kind != backend.KIND_ALT and when
     ]
     start = window.get("start") or (min(data_dates) if data_dates else None)
     last_data = max(data_dates) if data_dates else (window.get("last_data_date") or window.get("end"))
@@ -878,7 +860,7 @@ def _major_broker_labels(timeline: object) -> list[dict]:
         for kind, name, when, revenue in zip(
             timeline["kind"], timeline["name"], timeline["date"], timeline["revenue_trillion"]
         )
-        if kind == "증권사"
+        if kind == backend.KIND_BROKER
     ]
     if not brokers:
         return []
@@ -902,14 +884,14 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
     timeline = backend.consensus_timeline_table(view, reports_view, result)
     if len(timeline) == 0:
         if window["notes"]:
-            st.caption("\n".join(f"- {_simplify_window_note(note)}" for note in window["notes"]))
+            st.caption("\n".join(f"- {note}" for note in window["notes"]))
         return window
 
     quarter_ko = backend.quarter_text(view["quarter"])
     display_start, display_end, x_start, x_end = _timeline_display_bounds(timeline, window)
     st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({display_start}\\~{display_end})**")
 
-    has_brokers = bool((timeline["kind"] == "증권사").any())
+    has_brokers = bool((timeline["kind"] == backend.KIND_BROKER).any())
     hover_only = True
     if has_brokers:
         hover_only = st.checkbox(
@@ -925,7 +907,6 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
         "kind:N",
         title=None,
         scale=alt.Scale(domain=[kind for kind, _ in shown], range=[hue for _, hue in shown]),
-        legend=alt.Legend(labelExpr=_TIMELINE_LEGEND_EXPR),
     )
     x_scale = alt.Scale(domain=[_alt_datetime(x_start), _alt_datetime(x_end)]) if x_start and x_end else alt.Undefined
     x_enc = alt.X("date:T", title="기준일 / 발간일", axis=alt.Axis(format="%m/%d"), scale=x_scale)
@@ -942,13 +923,13 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
         ],
     )
     layers = [
-        base.transform_filter(alt.datum.kind == "컨센서스").mark_line(
+        base.transform_filter(alt.datum.kind == backend.KIND_CONSENSUS).mark_line(
             interpolate="step-after", strokeWidth=2.2, clip=True
         ),
-        base.transform_filter(alt.datum.kind == "알트 추정").mark_line(
+        base.transform_filter(alt.datum.kind == backend.KIND_ALT).mark_line(
             strokeDash=[6, 4], strokeWidth=2.0, clip=True
         ),
-        base.transform_filter(alt.datum.kind == "증권사").mark_circle(
+        base.transform_filter(alt.datum.kind == backend.KIND_BROKER).mark_circle(
             size=120, opacity=0.9, stroke="white", strokeWidth=1, clip=True
         ),
     ]
@@ -967,7 +948,7 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
     alt_name = "결과 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
     lines.append(f"- 알트 예상 매출: {alt_name}을 기간 전체 가로 점선으로 표시")
     if reports_view is not None and reports_view["summary"]["status"] == "ok":
-        shown_count = int((timeline["kind"] == "증권사").sum())
+        shown_count = int((timeline["kind"] == backend.KIND_BROKER).sum())
         hidden = reports_view["summary"]["count"] - shown_count
         lines.append(
             f"- 개별 증권사 점: ② 증권사 리포트 종합의 최신 예상 {shown_count}건 (마우스 호버 시 상세 확인"
@@ -976,16 +957,6 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
         )
     st.caption("\n".join(lines))
     return window
-
-def _simplify_window_note(note: str) -> str:
-    """consensus_window 안내 문구에서 내부 파일·작업 지시 표현을 순화한다."""
-    return (
-        note.replace("이 분기가 아직 FQ1이 아님", "아직 직전 분기 실적 발표 전이라 추이 집계 시작 전")
-        .replace("(convert_fnguide.py로 다시 변환)", "(자료 반영 전)")
-        .replace("(최신 엑셀로 다시 변환하면 늘어남)", "(이후 자료 반영 전)")
-        .replace(backend.POSTHOC_NOTE, "결과 발표 뒤 다시 계산한")
-    )
-
 
 def _show_track_score_banner(summary: dict) -> None:
     """사후 검증 차트 상단에 과거 판정 적중률과 단순 기준('예상 수준' 고정) 대조 결과를 강조 표시한다."""
@@ -1112,33 +1083,6 @@ def _md_tilde(text: str) -> str:
 # =============================================================================
 # F. 리포트 종합 (Must ③: 알트 팀이 정리해 올린 data/reports.csv)
 # =============================================================================
-def _clean_report_highlight(item: str, summary: dict, result: dict) -> str:
-    """backend.reports_highlights 문장의 내부 용어와 '%p' 오용을 쉬운 표현으로 순화한다."""
-    text = (
-        item.replace("%p", "%")
-        .replace("증권사 간 추정 차이(최고-최저) 평균 대비 ", "증권사 예상치 차이(최고-최저): 평균의 ")
-        .replace("발간일 컨센서스 대비:", "발간일 증권가 예상 평균 대비:")
-        .replace("컨센서스보다", "증권가 예상 평균보다")
-        .replace("컨센서스와 같은 수준", "증권가 예상 평균과 같은 수준")
-        .replace("리포트 평균 vs 컨센서스", "리포트 평균 vs 증권가 예상 평균")
-        .replace("컨센서스 기준일이 최신 리포트보다 이전 → 컨센서스 자료 갱신 확인 필요", "증권가 예상 평균 기준일이 최신 리포트보다 이전")
-        .replace("알트 추정 ", "알트 예상 매출 ")
-        .replace("숫자 점검 필요 ", "다른 증권사와 차이가 큰 예상 ")
-        .replace("(표의 '점검' 열, 원문에서 단위와 분기 확인)", "(표의 '유의 사항' 열 참고)")
-        .replace("원문 대조 전 리포트 ", "추가 확인 예정 리포트 ")
-        .replace("(checked_by 확인필요)", "(원문 최종 확인 진행 중)")
-    )
-    if text.endswith("리포트 범위 밖") and result.get("status") == "ok":
-        estimate = result["forecast"].get("estimate_krw")
-        min_krw = summary.get("min_krw")
-        max_krw = summary.get("max_krw")
-        if isinstance(estimate, (int, float)) and isinstance(min_krw, (int, float)) and estimate < min_krw:
-            text = text.removesuffix("리포트 범위 밖") + f"가장 낮은 리포트({backend.trillion_text(min_krw)})보다 낮음"
-        elif isinstance(estimate, (int, float)) and isinstance(max_krw, (int, float)) and estimate > max_krw:
-            text = text.removesuffix("리포트 범위 밖") + f"가장 높은 리포트({backend.trillion_text(max_krw)})보다 높음"
-    return text
-
-
 def render_reports(result: dict | None) -> None:
     """증권사 리포트 예상을 증권사별 최신 1건으로 모아 요약 지표, 핵심 정리, 비교 차트, 표로 보여 준다.
 
@@ -1210,10 +1154,9 @@ def render_reports(result: dict | None) -> None:
 
     highlights = backend.reports_highlights(view, consensus_view, result)
     if highlights:
-        cleaned_highlights = [_clean_report_highlight(item, summary, result) for item in highlights]
         with st.container(border=True):
             st.markdown("**핵심 정리**")
-            st.markdown("\n".join(f"- {_md_tilde(item)}" for item in cleaned_highlights))
+            st.markdown("\n".join(f"- {_md_tilde(item)}" for item in highlights))
 
     _show_reports_chart(backend.revenue_comparison_table(view, consensus_view, result))
     checks = backend.reports_checks(view, consensus_view, result)
@@ -1268,12 +1211,6 @@ def _reports_scope_note(view: dict) -> str:
     return f"집계 범위: {view['cutoff']}까지 발간된 리포트"
 
 
-_REPORTS_LEGEND_EXPR = (
-    "datum.label == '증권사' ? '개별 증권사' : "
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : '알트 예상 매출'"
-)
-
-
 def _show_reports_chart(table: object) -> None:
     """증권사 예상, 증권가 예상 평균, 알트 예상 매출을 매출 축 위의 점으로 그린다 (툴팁에 필요한 수출액)."""
     if len(table) == 0:
@@ -1288,10 +1225,9 @@ def _show_reports_chart(table: object) -> None:
                 "kind:N",
                 title="구분",
                 scale=alt.Scale(
-                    domain=["증권사", "컨센서스", "알트 추정"],
+                    domain=[backend.KIND_BROKER, backend.KIND_CONSENSUS, backend.KIND_ALT],
                     range=[_COLOR_BROKER, _COLOR_CONSENSUS, _COLOR_ALT],
                 ),
-                legend=alt.Legend(labelExpr=_REPORTS_LEGEND_EXPR),
             ),
             tooltip=[
                 alt.Tooltip("name:N", title="이름"),

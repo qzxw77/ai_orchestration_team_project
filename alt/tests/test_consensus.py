@@ -234,7 +234,7 @@ def test_cs23_run_consensus(tmp_path):
     assert view["actual"]["status"] == "no_actual"
     assert facts["estimate"] == "120.8조 원" and facts["range"] == "99.2~142.3조 원"
     assert facts["consensus"] == "115.0조 원" and facts["gap"] == "+5.0%"
-    assert facts["band_width"] == "35.7%p" and facts["verdict"] == "부합"
+    assert facts["band_width"] == "35.7%" and facts["verdict"] == "부합"
     assert view["history"]["consensus_date"].tolist() == ["2026-11-20", "2026-11-28"]
     table = backend.consensus_display_table(view["history"])
     assert list(table.columns) == ["기준일", "증권가 예상 평균(조 원)", "출처"]
@@ -531,8 +531,11 @@ def test_cs36_timeline_keeps_reports_branch_signature(sample_result):
     )}
     table = backend.consensus_timeline_table(view, reports_view, result)
     assert list(table.columns) == ["kind", "name", "date", "revenue_trillion"]
-    assert set(table["kind"]) == {"컨센서스", "증권사", "알트 추정"}
-    assert set(backend.consensus_timeline_table(view, None, result)["kind"]) == {"컨센서스", "알트 추정"}
+    assert set(table["kind"]) == {backend.KIND_CONSENSUS, backend.KIND_BROKER, backend.KIND_ALT}
+    assert set(backend.consensus_timeline_table(view, None, result)["kind"]) == {
+        backend.KIND_CONSENSUS, backend.KIND_ALT
+    }
+    assert not ({"매출 컨센서스", "알트 추정"} & (set(table["kind"]) | set(table["name"])))
 
 
 def test_cs37_track_summary_counts_only_eval_period():
@@ -590,21 +593,24 @@ def test_cw01_window_current_quarter(sample_result):
     assert (window["start"], window["end"]) == ("2026-10-28", "2026-12-04")
     assert window["start_basis"] == backend.WINDOW_BASIS_PREVIOUS and window["posthoc"] is False
     assert (window["last_data_date"], window["points"]) == ("2026-11-18", 16)
-    assert any("자료 마지막 날 2026-11-18" in note for note in window["notes"])
+    assert any("증권가 예상 자료 마지막 날 2026-11-18" in note and "이후 자료 반영 전" in note for note in window["notes"])
+    assert all("convert_fnguide" not in note and "엑셀" not in note for note in window["notes"])
     assert len(view["history"]) > window["points"]  # run_consensus의 history는 자르지 않는다 (FQ4~FQ1 전체)
 
 
 def test_cw02_window_announced_quarter(sample_result):
-    """실적이 발표된 분기: 발표 전날까지, 알트 가로선 이름에 '사후 재계산'."""
+    """실적이 발표된 분기: 발표 전날까지, 알트 가로선 이름에 POSTHOC_NOTE('실적 발표 뒤 다시 계산')."""
     view, result, _ = _view_and_result(sample_result, "2026Q3")
     window = backend.consensus_window(view, result)
     assert (window["start"], window["end"]) == ("2026-07-29", "2026-10-27")
     assert window["announced_date"] == "2026-10-28" and window["posthoc"] is True
     assert (window["last_data_date"], window["points"]) == ("2026-10-27", 60)
+    assert backend.POSTHOC_NOTE == "실적 발표 뒤 다시 계산"
+    assert any("실적 발표(2026-10-28) 전날까지 표시, 알트 값은 실적 발표 뒤 다시 계산한 값" in note for note in window["notes"])
     timeline = backend.consensus_timeline_table(view, None, result)
-    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    alt_rows = timeline.loc[timeline["kind"] == backend.KIND_ALT]
     assert alt_rows["date"].tolist() == ["2026-07-29", "2026-10-27"]
-    assert set(alt_rows["name"]) == {f"알트 추정 ({backend.POSTHOC_NOTE})"}
+    assert set(alt_rows["name"]) == {f"{backend.KIND_ALT} ({backend.POSTHOC_NOTE})"}
 
 
 def test_cw03_window_without_previous_announcement(sample_result):
@@ -613,7 +619,8 @@ def test_cw03_window_without_previous_announcement(sample_result):
     trimmed = {**result, "actuals": result["actuals"].loc[result["actuals"]["quarter"] != "2026Q3"]}
     window = backend.consensus_window(view, trimmed)
     assert window["start"] == "2026-10-01" and window["start_basis"] == backend.WINDOW_BASIS_QUARTER_START
-    assert any("2026Q3" in note and "actuals.csv" in note for note in window["notes"])
+    assert any("2026년 3분기" in note and "실적 발표일 자료 없음" in note for note in window["notes"])
+    assert all("actuals.csv" not in note for note in window["notes"])
     none = backend.consensus_window(view, None)  # 예측 결과가 없어도 분기 첫날로 동작
     assert none["start"] == "2026-10-01" and none["end"] == "2026-12-04"
 
@@ -622,11 +629,11 @@ def test_cw04_no_extension_after_last_data(sample_result):
     """컨센서스 선은 자료 마지막 날에서 끝난다 (예측 실행일까지 평평한 선을 잇지 않음)."""
     view, result, _ = _view_and_result(sample_result)
     timeline = backend.consensus_timeline_table(view, None, result)
-    consensus = timeline.loc[timeline["kind"] == "컨센서스"]
+    consensus = timeline.loc[timeline["kind"] == backend.KIND_CONSENSUS]
     assert consensus["date"].max() == "2026-11-18" < result["as_of"]
     assert consensus["date"].min() == "2026-10-28" and len(consensus) == 16
     assert consensus["revenue_trillion"].between(116.3, 127.7).all()  # 기간 전체(FQ4~)는 48조부터라 축이 넓었다
-    alt_rows = timeline.loc[timeline["kind"] == "알트 추정"]
+    alt_rows = timeline.loc[timeline["kind"] == backend.KIND_ALT]
     assert alt_rows["date"].tolist() == ["2026-10-28", "2026-12-04"]
 
 
@@ -638,7 +645,7 @@ def test_cw05_reports_outside_window_stay_out_of_chart(sample_result):
         "report_revenue_krw": [118e12, 125e12],
     })}
     timeline = backend.consensus_timeline_table(view, reports_view, result)
-    assert timeline.loc[timeline["kind"] == "증권사", "name"].tolist() == ["B증권"]
+    assert timeline.loc[timeline["kind"] == backend.KIND_BROKER, "name"].tolist() == ["B증권"]
     assert timeline["date"].is_monotonic_increasing
 
 
@@ -696,7 +703,7 @@ def test_cw08b_timepoint_note(tmp_path):
     _write(tmp_path / "consensus.csv", HEADER + ROW_1120)
     view = backend.run_consensus({**FC, "months_available": 1}, "2026-12-20", tmp_path)
     assert (view["timepoint"], view["timepoint_by_date"]) == ("t1", "t2")
-    assert view["timepoint_note"] == "예측 실행일 기준으로는 t2 시점인데 수출이 1개월만 반영됨 → 수출 CSV 갱신 확인"
+    assert view["timepoint_note"] == "예측 실행일 기준으로는 수출 2개월 반영 시점인데 1개월만 반영됨 → 수출 CSV 갱신 확인"
 
 
 def test_cw09_as_of_before_previous_announcement(sample_result):
@@ -704,7 +711,8 @@ def test_cw09_as_of_before_previous_announcement(sample_result):
     view, result, _ = _view_and_result(sample_result)
     early = {**view, "as_of": "2026-10-20"}
     window = backend.consensus_window(early, result)
-    assert window["start"] > window["end"] and any("아직 FQ1이 아님" in note for note in window["notes"])
+    assert window["start"] > window["end"] and any("아직 추이 집계 시작 전" in note for note in window["notes"])
+    assert all("FQ1" not in note for note in window["notes"])
     assert len(backend.consensus_timeline_table(early, None, result)) == 0
 
 

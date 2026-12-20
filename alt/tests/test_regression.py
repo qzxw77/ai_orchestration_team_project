@@ -714,7 +714,7 @@ def test_rg29_reports_display_table_guards_bad_factor_and_mismatched_checks():
 
 
 def test_rg30_reports_highlights_zero_mean_gap_text():
-    """발간일 컨센서스 대비 평균 차이가 정확히 0이면 '낮은 쪽'이 아니라 '컨센서스와 같은 수준'으로 표기한다."""
+    """발간일 증권가 예상 평균 대비 평균 차이가 정확히 0이면 '낮은 쪽'이 아니라 '증권가 예상 평균과 같은 수준'으로 표기한다."""
     table = pd.DataFrame(
         [
             {
@@ -740,7 +740,7 @@ def test_rg30_reports_highlights_zero_mean_gap_text():
         "consensus": {"status": "ok", "consensus_date": "2026-11-20", "consensus_revenue_krw": 120e12},
     }
     items = backend.reports_highlights(reports_view, consensus_view, None)
-    assert any("평균 +0.0% → 증권사 최신 추정이 컨센서스와 같은 수준" in item for item in items)
+    assert any("평균 +0.0% → 증권사 최신 예상이 증권가 예상 평균과 같은 수준" in item for item in items)
     assert not any("낮은 쪽" in item for item in items)
 
 
