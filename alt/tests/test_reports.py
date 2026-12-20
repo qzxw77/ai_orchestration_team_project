@@ -168,7 +168,7 @@ def test_rp13_errors_and_display(tmp_path):
     view = backend.run_reports("2026Q4", "2026-12-03", tmp_path)
     assert os.stat(path).st_mtime_ns == mtime
     table = backend.reports_display_table(view["table"])
-    assert list(table.columns) == ["증권사", "발간일", "매출 추정(조 원)", "핵심 포인트", "원문"]
+    assert list(table.columns) == ["증권사", "발간일", "매출 예상(조 원)", "핵심 포인트", "원문"]
     assert table.loc[0, "원문"] == "https://example.com/a"
 
 
@@ -198,8 +198,8 @@ def test_x02_reports_with_export(ok_path, tmp_path):
     view = backend.run_reports("2026Q4", "2026-12-03", tmp_path, forecast_result=_forecast_result())
     assert view["export"]["mean_export_usd"] == pytest.approx(1.1896e14 / (120e12 / 18e9), rel=1e-6)
     table = backend.reports_display_table(view["table"], view["export"]["krw_per_export_usd"])
-    assert list(table.columns) == ["증권사", "발간일", "매출 추정(조 원)", "수출 환산(억 달러)", "핵심 포인트", "원문"]
-    assert table.loc[0, "수출 환산(억 달러)"] == f"{120.3e12 / (120e12 / 18e9) / 1e8:,.1f}"
+    assert list(table.columns) == ["증권사", "발간일", "매출 예상(조 원)", "필요한 수출(억 달러)", "핵심 포인트", "원문"]
+    assert table.loc[0, "필요한 수출(억 달러)"] == f"{120.3e12 / (120e12 / 18e9) / 1e8:,.1f}"
 
 
 def test_x03_comparison_table_and_highlights(ok_path, tmp_path):
@@ -233,7 +233,8 @@ def test_x04_reports_vs_consensus_as_of(ok_path, tmp_path):
         "2026-12-03", tmp_path,
     )
     table = backend.reports_display_table(reports["table"], consensus_history=consensus["history"])
-    by_broker = dict(zip(table["증권사"], table["컨센 대비"]))
+    assert "발간일 증권가 예상(조 원)" in table.columns
+    by_broker = dict(zip(table["증권사"], table["증권가 예상 대비"]))
     assert by_broker["A증권"] == "+0.2%"   # 11-27 리포트 120.3 vs 11-25 컨센 120.0 (+0.25%)
     assert by_broker["C증권"] == "+24.0%"  # 11-19 리포트 124.0 vs 11-10 컨센 100.0
     assert by_broker["E증권"] == "-"       # 11-05 리포트: 그 전 컨센서스 없음
@@ -314,10 +315,10 @@ def test_rp16_unchecked_rows_are_marked(multi_dir):
     view = backend.run_reports("2026Q3", "2026-10-27", multi_dir)
     assert view["unchecked"] == 1
     table = backend.reports_display_table(view["table"])
-    assert list(table.columns)[-1] == "확인"
-    assert dict(zip(table["증권사"], table["확인"])) == {"C증권": "확인 전", "B증권": "팀 확인", "A증권": "팀 확인"}
+    assert list(table.columns)[-1] == backend.REPORTS_CHECKED_COLUMN
+    assert dict(zip(table["증권사"], table[backend.REPORTS_CHECKED_COLUMN])) == {"C증권": "확인 전", "B증권": "팀 확인", "A증권": "팀 확인"}
     checked = backend.run_reports("2025Q4", "2026-12-31", multi_dir)
-    assert checked["unchecked"] == 0 and "확인" not in backend.reports_display_table(checked["table"]).columns
+    assert checked["unchecked"] == 0 and backend.REPORTS_CHECKED_COLUMN not in backend.reports_display_table(checked["table"]).columns
 
 
 @pytest.mark.parametrize(
@@ -338,7 +339,7 @@ def test_rp17_check_report_estimates(estimates, previous, consensus, expected):
 
 
 def test_rp18_checks_in_display(multi_dir, tmp_path):
-    """직전 분기 실적과 발간일 컨센서스로 점검하고, 확인할 점이 있을 때만 '점검' 열을 더한다."""
+    """직전 분기 실적과 발간일 컨센서스로 점검하고, 확인할 점이 있을 때만 유의 사항(REPORTS_NOTE_COLUMN) 열을 더한다."""
     _write(
         multi_dir / "consensus.csv",
         "quarter,consensus_date,consensus_revenue_krw,source,source_url,recorded_by,checked_by\n"
@@ -353,10 +354,10 @@ def test_rp18_checks_in_display(multi_dir, tmp_path):
     assert by_broker["C증권"] == ["직전 분기 실적의 3.15배", "발간일 컨센서스 대비 +155.1%", "증권사 중앙값 대비 +147.5%"]
     assert by_broker["A증권"] == [] and by_broker["B증권"] == []
     table = backend.reports_display_table(view["table"], consensus_history=consensus["history"], checks=checks)
-    assert table.columns.get_loc("점검") == table.columns.get_loc("핵심 포인트") - 1
-    assert dict(zip(table["증권사"], table["점검"]))["A증권"] == "-"
+    assert table.columns.get_loc(backend.REPORTS_NOTE_COLUMN) == table.columns.get_loc("핵심 포인트") - 1
+    assert dict(zip(table["증권사"], table[backend.REPORTS_NOTE_COLUMN]))["A증권"] == "-"
     clean = backend.run_reports("2025Q4", "2026-12-31", multi_dir)
-    assert "점검" not in backend.reports_display_table(clean["table"], checks=backend.reports_checks(clean, None, None)).columns
+    assert backend.REPORTS_NOTE_COLUMN not in backend.reports_display_table(clean["table"], checks=backend.reports_checks(clean, None, None)).columns
 
 
 def test_rp19_highlights_for_announced_quarter(multi_dir):

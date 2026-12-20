@@ -135,19 +135,52 @@ def test_v01_display_helpers_format_values_and_empty_tables():
     )
     quarterly = pd.DataFrame([{"quarter": "2026Q4", "export_usd": 3.65e9, "months_available": 1, "fx_avg": 1450.0}])
     history = pd.DataFrame(
-        [{
-            "quarter": "2026Q4", "as_of": "2026-12-04", "estimate_krw": 104.6e12,
-            "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
-            "ratio_used": None, "months_available": 1, "status": "ok",
-        }]
+        [
+            {
+                "quarter": "2026Q4", "as_of": "2026-12-04", "estimate_krw": 104.6e12,
+                "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
+                "ratio_used": None, "months_available": 1, "status": "ok",
+            },
+            {
+                "quarter": "2024Q1", "as_of": "2026-12-04", "estimate_krw": None,
+                "lower_krw": None, "upper_krw": None, "qoq_change_pct": None,
+                "ratio_used": None, "months_available": 3, "status": "insufficient_history",
+            },
+        ]
     )
 
     assert backend.exports_display_table(exports).loc[0, "수출(억 달러)"] == "60.00"
-    assert backend.quarterly_display_table(quarterly).loc[0, "평균 환율(원)"] == "1,450.00"
+    shown_quarterly = backend.quarterly_display_table(quarterly)
+    assert list(shown_quarterly.columns) == ["분기", "수출(억 달러)", "반영된 수출 개월", "평균 환율(원)"]
+    assert shown_quarterly.loc[0, "분기"] == "2026년 4분기"
+    assert shown_quarterly.loc[0, "평균 환율(원)"] == "1,450.00"
     shown_history = backend.history_display_table(history)
-    assert shown_history.loc[0, "예상 매출(조 원)"] == "104.6"
+    assert list(shown_history.columns) == [
+        "분기", "실행일", "알트 예상 매출(조 원)", "하한(조 원)", "상한(조 원)",
+        "지난 분기 대비", "수출 대비 매출 배수", "반영된 수출 개월", "상태",
+    ]
+    assert shown_history.loc[0, "분기"] == "2026년 4분기"
+    assert shown_history.loc[0, "알트 예상 매출(조 원)"] == "104.6"
     assert shown_history.loc[0, "하한(조 원)"] == "-"
+    assert shown_history["상태"].tolist() == ["예측 완료", "과거 실적 부족"]
+    assert not ({"ok", "insufficient_history", "no_data"} & set(shown_history["상태"]))
     assert backend.exports_display_table(exports.iloc[0:0]).empty
+
+
+def test_v02_quarter_text_and_display_constants():
+    assert backend.quarter_text("2026Q4") == "2026년 4분기"
+    assert backend.quarter_text("2023Q1~2026Q2") == "2023년 1분기~2026년 2분기"
+    assert backend.quarter_text("2026년 4분기") == "2026년 4분기"
+    assert backend.quarter_text(None) == "-"
+    assert backend.quarter_text("2026Q5") == "2026Q5"
+    assert backend.quarter_text("２０２６Q4") == "２０２６Q4"
+    assert backend.KIND_CONSENSUS == "증권가 예상 평균"
+    assert backend.KIND_BROKER == "개별 증권사"
+    assert backend.KIND_ALT == "알트 예상 매출"
+    assert backend.REPORTS_NOTE_COLUMN == "유의 사항"
+    assert backend.REPORTS_CHECKED_COLUMN == "확인"
+    assert backend.CONSENSUS_SOURCE_LABEL == "FnGuide"
+    assert backend.WIDE_BAND_PCTP == 30.0
 
 
 def test_ck01_check_api_reports_failures_without_writing_files(tmp_path, monkeypatch):

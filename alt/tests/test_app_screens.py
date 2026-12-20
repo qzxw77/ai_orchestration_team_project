@@ -129,7 +129,7 @@ def test_ap02_past_quarter_with_uploaded_rows(tmp_path, monkeypatch):
     captions = "\n".join(caption.value for caption in app.caption)
     assert "실적 발표(2026-10-28) 전날 2026-10-27까지 발간된 리포트 (발표 뒤 발간 1건 제외)" in captions
     table = _dataframe_with(app, "핵심 포인트")
-    assert len(table) == 3 and "점검" in table.columns
+    assert len(table) == 3 and backend.REPORTS_NOTE_COLUMN in table.columns
     markdown = "\n".join(block.value for block in app.markdown)
     assert "실적 104.6조 원 대비 리포트 평균 오차" in markdown and "다른 증권사와 차이가 큰 예상 1건: C증권" in markdown
 

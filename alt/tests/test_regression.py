@@ -605,8 +605,9 @@ def test_rg24_display_formatters_and_tables_handle_inf_and_bool(bad_value):
         ]
     )
     shown_hist = backend.history_display_table(history)
-    assert shown_hist.loc[0, "예상 매출(조 원)"] == "-"
-    assert shown_hist.loc[0, "직전 분기 대비"] == "-"
+    assert shown_hist.loc[0, "알트 예상 매출(조 원)"] == "-"
+    assert shown_hist.loc[0, "지난 분기 대비"] == "-"
+    assert shown_hist.loc[0, "상태"] == "예측 완료"
 
     reports_view = {
         "table": pd.DataFrame(
@@ -707,9 +708,9 @@ def test_rg29_reports_display_table_guards_bad_factor_and_mismatched_checks():
     )
     for bad_factor in (True, math.inf, math.nan, 0, -100):
         shown = backend.reports_display_table(table, krw_per_export_usd=bad_factor)
-        assert "수출 환산(억 달러)" not in shown.columns
+        assert "필요한 수출(억 달러)" not in shown.columns
     shown_mismatch = backend.reports_display_table(table, checks=[["직전 분기 실적의 2.50배"]])
-    assert "점검" not in shown_mismatch.columns and len(shown_mismatch) == 2
+    assert backend.REPORTS_NOTE_COLUMN not in shown_mismatch.columns and len(shown_mismatch) == 2
 
 
 def test_rg30_reports_highlights_zero_mean_gap_text():

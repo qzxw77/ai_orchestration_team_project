@@ -61,12 +61,6 @@ _COLOR_CONSENSUS = "#D97706"
 _COLOR_ACTUAL = "#1F2937"
 _COLOR_BROKER = "#94A3B8"
 
-_VERDICT_LABELS = {
-    "상회 전망": "예상보다 높음",
-    "부합": "예상 수준",
-    "하회 전망": "예상보다 낮음",
-    "비교 불가": "비교 불가",
-}
 _VERDICT_BADGE_LABELS = {
     "상회 전망": "예상보다 높음 (상회)",
     "부합": "예상 수준 (부합)",
@@ -97,26 +91,10 @@ _GLOSSARY_ITEMS = (
 )
 
 
-def _format_quarter_ko(quarter: object) -> str:
-    """'2026Q4' 형식의 분기 문자열을 '2026년 4분기'로 바꾼다. 형식이 다르면 그대로 돌려준다."""
-    text = str(quarter) if quarter is not None else "-"
-    if len(text) == 6 and text[:4].isdigit() and text[4] == "Q" and text[5] in "1234":
-        return f"{text[:4]}년 {text[5]}분기"
-    return text
-
-
-def _format_quarter_range_ko(text: str) -> str:
-    """'2023Q1~2026Q2' 같은 분기 구간 문자열을 '2023년 1분기~2026년 2분기'로 바꾼다."""
-    if "~" in text:
-        start, _, end = text.partition("~")
-        return f"{_format_quarter_ko(start.strip())}~{_format_quarter_ko(end.strip())}"
-    return _format_quarter_ko(text)
-
-
 def _format_verdict_ko(verdict: object, with_tag: bool = False) -> str:
     """판정 문구를 초보자 친화 표현으로 바꾼다."""
     text = str(verdict) if verdict is not None else "비교 불가"
-    mapping = _VERDICT_BADGE_LABELS if with_tag else _VERDICT_LABELS
+    mapping = _VERDICT_BADGE_LABELS if with_tag else backend.VERDICT_LABELS
     return mapping.get(text, text)
 
 
@@ -135,12 +113,6 @@ def _format_consistency_ko(status: object) -> str:
 def _format_pct_text(text: object) -> str:
     """기준값 대비 비율에 잘못 쓰인 '%p' 표기를 '%'로 교정한다."""
     return str(text).replace("%p", "%")
-
-
-def _filter_column_config(table: object, config: dict) -> dict:
-    """표에 실제로 존재하는 열에 대한 column_config만 남긴다."""
-    columns = set(getattr(table, "columns", ()))
-    return {column: setting for column, setting in config.items() if column in columns}
 
 
 def _render_sidebar_glossary() -> None:
@@ -469,7 +441,7 @@ def render_forecast(upload: dict) -> dict | None:
         st.session_state.forecast_result = result
 
     if result["status"] != "ok":
-        st.warning(f"**{_format_quarter_ko(quarter)} 매출 예상 불가**\n\n- {result['brief']}")
+        st.warning(f"**{backend.quarter_text(quarter)} 매출 예상 불가**\n\n- {result['brief']}")
         if result["status"] == "no_data":
             st.caption("- 수출 CSV를 올렸는데도 이 안내가 보이면 환율 자료(data/fx.csv) 확인 필요")
         return result
@@ -488,7 +460,7 @@ def _select_forecast_quarter() -> str:
         "대상 분기 (매출을 예상할 분기)",
         quarters,
         index=index,
-        format_func=_format_quarter_ko,
+        format_func=backend.quarter_text,
         key="forecast_quarter",
         help="- 선택 가능: 수출 자료가 있는 분기 + 진행 중인 분기\n"
         "- 기본값: 이천시·청주시 수출이 모두 집계된 가장 최근 달의 분기",
@@ -601,7 +573,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
     """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 신뢰도·한계 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
     facts = result["facts"]
     forecast = result.get("forecast") or {}
-    quarter_ko = _format_quarter_ko(facts["quarter"])
+    quarter_ko = backend.quarter_text(facts["quarter"])
 
     verdict_display = "비교 불가"
     verdict_delta = None
@@ -684,7 +656,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
 
 def _show_forecast_error(quarter: str, exc: Exception) -> None:
     """run_forecast가 낸 오류의 원인과 확인할 곳을 보여 준다."""
-    quarter_ko = _format_quarter_ko(quarter)
+    quarter_ko = backend.quarter_text(quarter)
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter_ko} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
         st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
@@ -739,7 +711,7 @@ def render_consensus(result: dict | None) -> None:
         st.info("- 이 분기 매출 예상 없음 → 판정 불가")
         return
     if comparison["status"] == "no_consensus":
-        st.info(f"- {_format_quarter_ko(facts['quarter'])} 증권가 예상 평균 자료 없음")
+        st.info(f"- {backend.quarter_text(facts['quarter'])} 증권가 예상 평균 자료 없음")
         _show_quarter_track(result)
         return
 
@@ -784,16 +756,7 @@ def render_consensus(result: dict | None) -> None:
     _show_quarter_track(result)
     records = backend.consensus_display_table(backend.consensus_window_history(view, result))
     with st.expander(_consensus_records_label(window)):
-        st.dataframe(
-            records,
-            hide_index=True,
-            column_config=_filter_column_config(
-                records,
-                {
-                    "컨센서스(조 원)": st.column_config.TextColumn("증권가 예상 평균(조 원)"),
-                },
-            ),
-        )
+        st.dataframe(records, hide_index=True)
 
 
 def _simplify_timepoint_note(note: str) -> str:
@@ -942,7 +905,7 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
             st.caption("\n".join(f"- {_simplify_window_note(note)}" for note in window["notes"]))
         return window
 
-    quarter_ko = _format_quarter_ko(view["quarter"])
+    quarter_ko = backend.quarter_text(view["quarter"])
     display_start, display_end, x_start, x_end = _timeline_display_bounds(timeline, window)
     st.markdown(f"**{quarter_ko} 증권가 예상의 변화 ({display_start}\\~{display_end})**")
 
@@ -1030,7 +993,7 @@ def _show_track_score_banner(summary: dict) -> None:
     eval_total = summary["eval_total"]
     alt_hits = summary["alt_hits"]
     baseline_hits = summary["baseline_hits"]
-    period_ko = _format_quarter_range_ko(summary["quarters"] if scored > 0 else summary["eval_period"])
+    period_ko = backend.quarter_text(summary["quarters"] if scored > 0 else summary["eval_period"])
 
     if scored <= 0:
         st.info(
@@ -1059,12 +1022,6 @@ def _show_track_score_banner(summary: dict) -> None:
         st.info(
             f"{headline} — 단순 기준 대비 +{alt_hits - baseline_hits}회 우위 ({scope_note}, 참고용)"
         )
-
-
-_TRACK_LEGEND_EXPR = (
-    "datum.label == '컨센서스' ? '증권가 예상 평균' : "
-    "datum.label == '알트 추정' ? '알트 예상 매출' : '실제 매출'"
-)
 
 
 def _show_quarter_track(result: dict) -> None:
@@ -1097,12 +1054,11 @@ def _show_quarter_track(result: dict) -> None:
         "series:N",
         title=None,
         scale=alt.Scale(domain=labels, range=[_COLOR_ACTUAL, _COLOR_ALT, _COLOR_CONSENSUS]),
-        legend=alt.Legend(labelExpr=_TRACK_LEGEND_EXPR),
     )
     tooltip = [
         alt.Tooltip("quarter:O", title="분기"),
         alt.Tooltip("series:N", title="구분"),
-        alt.Tooltip("stage:N", title="기준"),
+        alt.Tooltip("stage_label:N", title="기준"),
         alt.Tooltip("trillion:Q", title="매출(조 원)", format=",.2f"),
     ]
     x = alt.X("quarter:O", title="분기")
@@ -1139,20 +1095,7 @@ def _show_quarter_track(result: dict) -> None:
     st.altair_chart(alt.layer(*layers).properties(height=320).interactive(), width="stretch")
 
     track_table = backend.track_display_table(track)
-    st.dataframe(
-        track_table,
-        hide_index=True,
-        column_config=_filter_column_config(
-            track_table,
-            {
-                "기준": st.column_config.TextColumn("기준 시점"),
-                "실적": st.column_config.TextColumn("실제 매출(조 원)"),
-                "알트(범위)": st.column_config.TextColumn("알트 예상(범위, 조 원)"),
-                "컨센서스": st.column_config.TextColumn("증권가 예상(조 원)"),
-                "실적 서프라이즈": st.column_config.TextColumn("깜짝 실적 여부"),
-            },
-        ),
-    )
+    st.dataframe(track_table, hide_index=True)
     st.caption(
         "- 선 구분: 실제 매출(짙은 실선) · 알트 예상 매출(파란 파선 + 음영 범위) · 증권가 예상 평균(주황 사각형 실선) · "
         "그래프 드래그·휠로 확대/이동 가능\n"
@@ -1223,7 +1166,7 @@ def render_reports(result: dict | None) -> None:
     facts, summary, export = view["facts"], view["summary"], view["export"]
     scope = _reports_scope_note(view)
     if summary["status"] != "ok":
-        st.info(f"- {_format_quarter_ko(facts['quarter'])} 리포트 자료 미등록\n- {scope}")
+        st.info(f"- {backend.quarter_text(facts['quarter'])} 리포트 자료 미등록\n- {scope}")
         return
     consensus_view = _load_consensus_view(result, show_errors=False)
     alt_estimate = result["facts"]["estimate"] if result["status"] == "ok" else "-"
@@ -1283,25 +1226,17 @@ def render_reports(result: dict | None) -> None:
     st.dataframe(
         table,
         hide_index=True,
-        column_config=_filter_column_config(
-            table,
-            {
-                "매출 추정(조 원)": st.column_config.TextColumn("매출 예상(조 원)"),
-                "발간일 컨센서스(조 원)": st.column_config.TextColumn("발간일 증권가 예상(조 원)"),
-                "컨센 대비": st.column_config.TextColumn("증권가 예상 대비"),
-                "수출 환산(억 달러)": st.column_config.TextColumn("필요한 수출(억 달러)"),
-                "점검": st.column_config.TextColumn("유의 사항"),
-                "원문": st.column_config.LinkColumn("원문", display_text=r"https?://(?:www\.)?([^/]+)"),
-            },
-        ),
+        column_config={
+            "원문": st.column_config.LinkColumn("원문", display_text=r"https?://(?:www\.)?([^/]+)"),
+        },
     )
     lines = [
         f"- {scope}",
         "- 핵심 포인트: 알트 팀이 리포트 원문을 AI로 요약한 한 줄 (원문은 링크로 연결, 투자의견·목표주가 미표시)",
     ]
-    if "확인" in table.columns:
+    if backend.REPORTS_CHECKED_COLUMN in table.columns:
         lines.append("- 확인 전: 알트 팀이 원문과 최종 대조 중인 리포트 포함")
-    if "점검" in table.columns:
+    if backend.REPORTS_NOTE_COLUMN in table.columns:
         lines.append("- 유의 사항: 다른 자료와 차이가 커서 참고 시 유의가 필요한 예상치 (평균 집계에는 포함)")
     st.caption("\n".join(lines))
 
@@ -1535,35 +1470,17 @@ def render_details(upload: dict, result: dict | None) -> None:
         else:
             st.caption("- 두 지역 수출이 모두 있는 달만 더한 분기 합계와 분기 평균 환율")
             quarterly_table = backend.quarterly_display_table(result["quarterly"])
-            st.dataframe(
-                quarterly_table,
-                hide_index=True,
-                column_config=_filter_column_config(
-                    quarterly_table,
-                    {"반영 개월": st.column_config.NumberColumn("반영된 수출 개월")},
-                ),
-            )
+            st.dataframe(quarterly_table, hide_index=True)
 
     with tab_history:
         if result is None:
             st.info("- 매출 예측 결과 없음 → 예측 기록 표시 불가")
         else:
             st.caption(
-                f"- {_format_quarter_ko(result['target_quarter'])} 예측 실행 기록 · 같은 날 다시 실행하면 그날 값으로 갱신"
+                f"- {backend.quarter_text(result['target_quarter'])} 예측 실행 기록 · 같은 날 다시 실행하면 그날 값으로 갱신"
             )
             history_table = backend.history_display_table(result["history"])
-            st.dataframe(
-                history_table,
-                hide_index=True,
-                column_config=_filter_column_config(
-                    history_table,
-                    {
-                        "예상 매출(조 원)": st.column_config.TextColumn("알트 예상 매출(조 원)"),
-                        "직전 분기 대비": st.column_config.TextColumn("지난 분기 대비"),
-                        "적용 비율": st.column_config.TextColumn("수출 대비 매출 배수"),
-                    },
-                ),
-            )
+            st.dataframe(history_table, hide_index=True)
 
     with tab_raw:
         st.caption("- 불러온 CSV 원본 그대로 (다른 지역·품목 행 포함)")

@@ -237,7 +237,8 @@ def test_cs23_run_consensus(tmp_path):
     assert facts["band_width"] == "35.7%p" and facts["verdict"] == "부합"
     assert view["history"]["consensus_date"].tolist() == ["2026-11-20", "2026-11-28"]
     table = backend.consensus_display_table(view["history"])
-    assert list(table.columns) == ["기준일", "컨센서스(조 원)", "출처"]
+    assert list(table.columns) == ["기준일", "증권가 예상 평균(조 원)", "출처"]
+    assert set(table["출처"]) == {backend.CONSENSUS_SOURCE_LABEL}
 
 
 def test_cs24_errors_and_no_side_effects(tmp_path, monkeypatch):
@@ -464,10 +465,21 @@ def test_cs33_track_and_summary(sample_result):
     assert summary["alt_hits"] == int(in_period["hit"].sum())
     assert summary["baseline_hits"] == int((in_period["surprise"] == "부합").sum())
     shown = backend.track_display_table(track)
-    assert shown["기준"].iloc[0].startswith("t3 ") and shown["기준"].iloc[-1].startswith("현재 예측 ")
-    assert set(backend.track_chart_long(track)["stage"]) == {"t3", "현재"}
-    assert len(backend.track_display_table(track)) == len(track)
-    assert set(backend.track_chart_long(track)["series"]) == set(backend.TRACK_SERIES_LABELS.values())
+    assert list(shown.columns) == [
+        "분기", "기준 시점", "실제 매출(조 원)", "알트 예상(범위, 조 원)", "증권가 예상(조 원)", "알트 판정", "적중"
+    ]
+    assert "실적 서프라이즈" not in shown.columns
+    assert shown["분기"].iloc[0].endswith("분기") and "Q" not in shown["분기"].iloc[0]
+    assert shown["기준 시점"].iloc[0].startswith("3개월 반영 ")
+    assert shown["기준 시점"].iloc[-1].startswith("현재 예상 ") and "개월 반영)" in shown["기준 시점"].iloc[-1]
+    assert not any(code in " ".join(shown["기준 시점"]) for code in ("t1", "t2", "t3"))
+    assert set(shown["알트 판정"]) <= set(backend.VERDICT_LABELS.values()) | {"-"}
+    assert len(shown) == len(track)
+    long = backend.track_chart_long(track)
+    assert list(long.columns) == ["quarter", "series", "stage", "stage_label", "trillion", "lower", "upper"]
+    assert set(long["stage"]) == {"t3", "현재"}
+    assert set(long["stage_label"]) == set(backend.TRACK_STAGE_LABELS.values())
+    assert set(long["series"]) == {"실제 매출", "알트 예상 매출", "증권가 예상 평균"}
 
 
 def test_cs34_run_consensus_never_reads_future(sample_result):
@@ -638,7 +650,9 @@ def test_cw06_record_table_uses_window(sample_result):
     assert len(rows) == 16 and rows["consensus_date"].iloc[0] == "2026-10-28"
     pd.testing.assert_frame_equal(view["history"], before)
     shown = backend.consensus_display_table(rows)
-    assert len(shown) == 16 and list(shown.columns) == ["기준일", "컨센서스(조 원)", "출처"]
+    assert len(shown) == 16 and list(shown.columns) == ["기준일", "증권가 예상 평균(조 원)", "출처"]
+    assert set(shown["출처"]) == {backend.CONSENSUS_SOURCE_LABEL}
+    assert all("FQ1" not in value for value in shown["출처"])
     assert len(backend.consensus_window_history(None, result)) == 0
 
 
