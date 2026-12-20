@@ -31,16 +31,29 @@ def _csv_bytes(table: pd.DataFrame, encoding: str = "utf-8") -> io.BytesIO:
 # =============================================================================
 # import_exports: 필수 열 누락 메시지
 # =============================================================================
+def test_missing_column_message_uses_user_friendly_label(sample_raw, tmp_path):
+    """issue #35: 필수 열이 빠진 파일의 오류 메시지에 내부 열 이름 export_usd가 없고 사용자용 열 이름이 있다."""
+    raw = sample_raw.drop(columns=["expUsdAmt"])
+
+    with pytest.raises(ValueError) as excinfo:
+        backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
+
+    message = str(excinfo.value)
+    assert "export_usd" not in message
+    assert "수출금액 열(expUsdAmt 또는 수출금액)" in message
+
+
 def test_missing_column_message_lists_only_uploaded_columns(sample_raw, tmp_path):
-    """collected_at 없이 올린 CSV의 '원자료 열'에 backend가 붙인 collected_at이 섞이지 않아야 한다."""
+    """collected_at 없이 올린 CSV의 '이 파일에서 읽은 열'에 backend가 붙인 collected_at이 섞이지 않아야 한다."""
     raw = sample_raw.drop(columns=["collected_at", "expUsdAmt"])
 
     with pytest.raises(ValueError) as excinfo:
         backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
 
     message = str(excinfo.value)
-    assert message.startswith("필수 열 누락: export_usd")
-    found = message.split("(원자료 열: ", 1)[1].rstrip(")").split(", ")
+    assert message.startswith("필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요")
+    assert "export_usd" not in message
+    found = message.split("(이 파일에서 읽은 열: ", 1)[1].rstrip(")").split(", ")
     assert found == list(raw.columns)
     assert "collected_at" not in found
     assert not (tmp_path / "exports.csv").exists()  # 실패한 파일은 저장하지 않는다
@@ -50,8 +63,22 @@ def test_missing_column_message_keeps_uploaded_collected_at(sample_raw, tmp_path
     """사용자가 collected_at을 직접 올렸다면 그 열은 메시지에 그대로 나와야 한다."""
     raw = sample_raw.drop(columns=["expUsdAmt"])
 
-    with pytest.raises(ValueError, match=r"원자료 열: .*collected_at"):
+    with pytest.raises(ValueError, match=r"이 파일에서 읽은 열: .*collected_at"):
         backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
+
+
+def test_multiple_missing_columns_are_joined_with_comma(tmp_path):
+    """필수 열이 여러 개 빠졌을 때 사용자용 열 이름을 쉼표로 이어 안내한다."""
+    raw = pd.DataFrame([{"sggNm": "경기도 이천시"}])
+
+    with pytest.raises(ValueError) as excinfo:
+        backend.import_exports(raw, data_dir=tmp_path, today=TODAY)
+
+    message = str(excinfo.value)
+    assert message.startswith(
+        "필수 열 누락: 월 열(priodTitle, 기간 또는 년월), 수출금액 열(expUsdAmt 또는 수출금액) 필요"
+    )
+    assert "ym" not in message and "export_usd" not in message
 
 
 # =============================================================================
@@ -139,7 +166,7 @@ def test_csv_format_error_is_korean_without_library_text(payload, expected):
 def test_too_many_rows_raises_capacity_error(sample_raw, monkeypatch):
     """13주차 보안 감사 5번: 행 수 상한을 넘는 파일은 저장 전에 거절한다."""
     monkeypatch.setattr(backend, "MAX_UPLOAD_ROWS", 3)
-    with pytest.raises(ValueError, match="^용량 초과"):
+    with pytest.raises(ValueError, match=r"^용량 초과: 데이터 행 상한 3행 초과$"):
         backend.read_uploaded_csv(_csv_bytes(sample_raw.head(4)))
     assert len(backend.read_uploaded_csv(_csv_bytes(sample_raw.head(3)))) == 3  # 상한과 같으면 통과
 
@@ -147,7 +174,7 @@ def test_too_many_rows_raises_capacity_error(sample_raw, monkeypatch):
 def test_too_large_file_raises_capacity_error(sample_raw, monkeypatch):
     """13주차 보안 감사 5번: 바이트 크기 상한을 넘는 파일은 읽기 전에 거절한다."""
     monkeypatch.setattr(backend, "MAX_UPLOAD_BYTES", 10)
-    with pytest.raises(ValueError, match="^용량 초과"):
+    with pytest.raises(ValueError, match=r"^용량 초과: \d+\.\dMB \(상한 \d+MB\)$"):
         backend.read_uploaded_csv(_csv_bytes(sample_raw.head(5)))
 
 

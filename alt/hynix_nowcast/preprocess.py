@@ -32,6 +32,11 @@ RAW_COLUMN_CANDIDATES = {
     "export_usd": ("export_usd", "expUsdAmt", "expDlr", "수출금액", "수출금액(달러)", "수출금액(천달러)"),
 }
 REQUIRED_RAW_COLUMNS = ("ym", "region", "export_usd")
+REQUIRED_COLUMN_LABELS = {
+    "ym": "월 열(priodTitle, 기간 또는 년월)",
+    "region": "지역 열(sggNm, 시군구 또는 지역)",
+    "export_usd": "수출금액 열(expUsdAmt 또는 수출금액)",
+}
 # 금액 열 -> 달러 환산 배수 (목록에 없는 열은 달러로 본다).
 # 관세청 expUsdAmt는 천 달러 단위다: 2026-08 이천시 3,650,354 = 36.5억 달러 (달러로 보면 365만 달러라 맞지 않음)
 AMOUNT_MULTIPLIERS = {"expUsdAmt": 1000.0, "수출금액(천달러)": 1000.0}
@@ -63,7 +68,7 @@ def clean_exports(raw_df: pd.DataFrame) -> pd.DataFrame:
         collected_at이 없거나 잘못된 행은 NaN. 남는 행이 없으면 dtype을 지정한 0행 표.
 
     Raises:
-        ValueError: "필수 열 누락: <열>, ... (원자료 열: <열>, ...)" 행이 있는데 월, 지역, 수출액 열을 찾지 못한 경우.
+        ValueError: "필수 열 누락: <사용자용 열 이름>, ... 필요 (이 파일에서 읽은 열: <열>, ...)" 행이 있는데 월, 지역, 수출액 열을 찾지 못한 경우.
         ValueError: "월 형식 오류: ...", "지역 형식 오류: ..." 열은 찾았지만 모든 행의 값을 읽지 못한 경우
             (형식이 예상과 달라 조용히 0행이 되지 않도록 값 예시와 함께 멈춘다).
     """
@@ -77,8 +82,9 @@ def clean_exports(raw_df: pd.DataFrame) -> pd.DataFrame:
     }
     missing = [column for column in REQUIRED_RAW_COLUMNS if source[column] is None]
     if missing:
+        labels = ", ".join(REQUIRED_COLUMN_LABELS[column] for column in missing)
         found = ", ".join(raw.columns) or "없음"
-        raise ValueError(f"필수 열 누락: {', '.join(missing)} (원자료 열: {found})")
+        raise ValueError(f"필수 열 누락: {labels} 필요 (이 파일에서 읽은 열: {found})")
 
     table = pd.DataFrame(
         {

@@ -297,7 +297,7 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
     size = _upload_size_bytes(source)
     if size is not None and size > MAX_UPLOAD_BYTES:
         raise ValueError(
-            f"용량 초과: 파일 크기 {size / 1024 / 1024:.1f}MB가 상한 {MAX_UPLOAD_BYTES // 1024 // 1024}MB를 넘습니다."
+            f"용량 초과: {size / 1024 / 1024:.1f}MB (상한 {MAX_UPLOAD_BYTES // 1024 // 1024}MB)"
         )
     # 상한보다 1행만 더 읽어 초과 여부를 판단한다 (큰 파일을 끝까지 메모리에 올리지 않는다)
     read_options = {"dtype": str, "keep_default_na": False, "nrows": MAX_UPLOAD_ROWS + 1}
@@ -318,7 +318,7 @@ def read_uploaded_csv(source: object) -> pd.DataFrame:
     except pd.errors.ParserError as exc:
         raise ValueError(_csv_parser_error_message(exc)) from exc
     if len(table) > MAX_UPLOAD_ROWS:
-        raise ValueError(f"용량 초과: 데이터 행이 상한 {MAX_UPLOAD_ROWS:,}행을 넘습니다.")
+        raise ValueError(f"용량 초과: 데이터 행 상한 {MAX_UPLOAD_ROWS:,}행 초과")
     return table
 
 
@@ -385,7 +385,7 @@ def import_exports(raw_df: pd.DataFrame, data_dir: Path = DEFAULT_DATA_DIR, toda
     Raises:
         ValueError: "필수 열 누락: ..." (clean_exports). 저장하지 않는다.
     """
-    # collected_at은 정제한 뒤에 채운다. 정제 전에 열을 붙이면 '필수 열 누락' 메시지의 '원자료 열'에
+    # collected_at은 정제한 뒤에 채운다. 정제 전에 열을 붙이면 '필수 열 누락' 메시지의 '이 파일에서 읽은 열'에
     # 사용자가 올리지 않은 collected_at이 섞여 나온다. 열이 없을 때 clean_exports는 모든 행을 같은 수집일로 보므로
     # 정제 결과(중복 처리 포함)는 정제 전에 채우던 때와 같다.
     new_exports = preprocess.clean_exports(raw_df)

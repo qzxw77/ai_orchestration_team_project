@@ -190,6 +190,7 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
     errors = _shown(app.error)
     assert "exports_missing_column.csv 처리 실패" in errors
     assert "필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요" in errors
+    assert "이 파일에서 읽은 열:" in errors
     assert "export_usd" not in errors  # 내부 열 이름은 화면에 나오지 않음
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not any("분석 결과 한눈에 보기" in header.value for header in app.subheader)  # 아래 구역을 그리지 않고 멈춤
@@ -199,7 +200,7 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
 @pytest.mark.parametrize(
     "kind,expected",
     [
-        ("large", "용량 초과 (5.5MB, 상한 5MB)"),
+        ("large", "용량 초과: 5.5MB (상한 5MB)"),
         ("empty", "빈 파일:"),
         ("xlsx", "인코딩 오류:"),
     ],

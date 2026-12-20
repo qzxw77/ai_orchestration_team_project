@@ -378,8 +378,8 @@ def load_upload() -> dict:
 
 
 _UPLOAD_ERROR_HINTS = {
-    "필수 열 누락": "첫 줄 열 이름에 월(priodTitle 또는 기간·년월), 지역(sggNm 또는 시군구·지역), "
-    "수출금액(expUsdAmt 또는 수출금액) 3개 모두 있는지 확인",
+    "필수 열 누락": "첫 줄 열 이름에 월(priodTitle, 기간 또는 년월), 지역(sggNm, 시군구 또는 지역), "
+    "수출금액(expUsdAmt 또는 수출금액) 3개가 모두 있는지 확인",
     "월 형식 오류": "월 값은 연도 4자리 + 월 (예: 2026.08, 2026-08, 202608)",
     "지역 형식 오류": "지역 열에 '경기도 이천시', '충청북도 청주시' 행이 있는지 확인",
     "빈 파일": "내용 없는 파일 → 내려받기가 끝난 파일인지 확인",
@@ -387,12 +387,6 @@ _UPLOAD_ERROR_HINTS = {
     "CSV 형식 오류": "쉼표로 구분된 CSV인지 확인 (.xlsx 확장자만 바꾼 파일은 읽을 수 없음)",
     "용량 초과": "상한 5MB, 10만 행 → 필요한 기간(예: 최근 2년)과 지역(이천시, 청주시)만 남겨 다시 저장",
     "예시 파일 없음": "저장소의 alt/samples/exports_normal.csv 파일 존재 여부 확인",
-}
-
-_MISSING_COLUMN_LABELS = {
-    "ym": "월 열(priodTitle 또는 기간·년월)",
-    "region": "지역 열(sggNm 또는 시군구·지역)",
-    "export_usd": "수출금액 열(expUsdAmt 또는 수출금액)",
 }
 
 
@@ -409,63 +403,18 @@ def _md_plain(text: object) -> str:
     return str(text).translate(_MD_PLAIN_TABLE)
 
 
-def _is_mb_text(text: str) -> bool:
-    """'5.5MB', '5MB'처럼 숫자 + MB 형태인지 확인한다."""
-    if not text.endswith("MB"):
-        return False
-    number = text[:-2]
-    if not number or number.count(".") > 1:
-        return False
-    return number.replace(".", "", 1).isascii() and number.replace(".", "", 1).isdigit()
-
-
-def _format_upload_error_reason(message: str) -> str:
-    """backend 업로드 ValueError 메시지를 화면 표시용 개조식 원인 문장으로 정리한다.
-
-    - 필수 열 누락: 내부 열 이름(ym, region, export_usd)을 사용자가 원본 CSV에서 확인할 수 있는 이름으로 바꾼다.
-      파일에서 읽은 원본 열 이름에는 _md_plain() 이스케이프를 유지한다 (보안 체크리스트 7-b).
-    - 용량 초과: 서술형 문장을 개조식(예: '용량 초과 (5.5MB, 상한 5MB)')으로 통일한다.
-    - 그 밖의 오류: 기존과 같이 전체 문장을 _md_plain()으로 이스케이프한다.
-    """
-    if message.startswith("필수 열 누락:"):
-        body = message.removeprefix("필수 열 누락:").strip()
-        missing_part, sep, found_part = body.partition(" (원자료 열: ")
-        missing_cols = [col.strip() for col in missing_part.split(",") if col.strip()]
-        if missing_cols:
-            labels = [_MISSING_COLUMN_LABELS.get(col, _md_plain(col)) for col in missing_cols]
-            reason = f"필수 열 누락: {', '.join(labels)} 필요"
-            if sep:
-                found_raw = found_part.removesuffix(")")
-                reason += f" (이 파일에서 읽은 열: {_md_plain(found_raw)})"
-            return reason
-
-    if message.startswith("용량 초과: 파일 크기 ") and message.endswith("를 넘습니다."):
-        body = message.removeprefix("용량 초과: 파일 크기 ").removesuffix("를 넘습니다.")
-        size_text, sep, limit_text = body.partition("가 상한 ")
-        if sep and _is_mb_text(size_text) and _is_mb_text(limit_text):
-            return f"용량 초과 ({size_text}, 상한 {limit_text})"
-
-    if message.startswith("용량 초과: 데이터 행이 상한 ") and message.endswith("을 넘습니다."):
-        limit_text = message.removeprefix("용량 초과: 데이터 행이 상한 ").removesuffix("을 넘습니다.")
-        digits = limit_text.removesuffix("행").replace(",", "")
-        if limit_text.endswith("행") and digits.isascii() and digits.isdigit():
-            return f"용량 초과 (데이터 행 상한 {limit_text} 초과)"
-
-    return _md_plain(message)
-
-
 def _show_upload_error(file_name: str, exc: ValueError) -> None:
     """처리할 수 없는 CSV의 원인 한 줄과 고치는 방법을 보여 준다 (backend 메시지 앞머리로 안내를 고른다).
 
-    파일 이름과 사용자 파일에서 읽은 값(열 이름, 샘플 값)은 _md_plain으로 이스케이프해 글자 그대로 보인다.
+    파일 이름과 사용자 파일에서 읽은 값(열 이름, 샘플 값)이 섞인 오류 메시지 전체를
+    _md_plain으로 이스케이프해 글자 그대로 보인다.
     """
     message = str(exc)
     hint = next(
         (text for prefix, text in _UPLOAD_ERROR_HINTS.items() if message.startswith(prefix)),
         "파일 내용과 형식 확인",
     )
-    reason = _format_upload_error_reason(message)
-    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {reason}", icon="🚫")
+    st.error(f"**{_md_plain(file_name)} 처리 실패**\n\n- 원인: {_md_plain(str(exc))}", icon="🚫")
     st.markdown(f"- 고치는 방법: {hint}\n- 이 파일 내용은 저장하지 않음 → 고친 파일을 다시 업로드")
 
 
