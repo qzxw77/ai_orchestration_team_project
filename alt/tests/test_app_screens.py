@@ -121,11 +121,23 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
     q4_pending = any(line.rsplit(",", 1)[-1] == "확인필요" for line in q4_rows)
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
-    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= {header.value for header in app.subheader}
+    subheaders = {header.value for header in app.subheader}
+    assert {"SK하이닉스 2026년 4분기 분석 결과 한눈에 보기", "증권가 예상 평균과 비교", "증권사 리포트 종합"} <= subheaders
     records = _dataframe_with(app, "기준일")
     assert len(records) == 16 and records["기준일"].iloc[0] == "2026-10-28"
     captions = "\n".join(caption.value for caption in app.caption)
+    assert "첫 사례" not in captions and "다른 기업 확장 가능" not in captions
     assert "증권가 예상 자료는 2026-11-18까지 반영" in captions and f"최신 예상 {n}건" in captions
+    sidebar_md = [_shown([item]) for item in app.sidebar.markdown]
+    sidebar_text = "\n".join(sidebar_md + [caption.value for caption in app.sidebar.caption])
+    assert "첫 사례" not in sidebar_text and "다른 기업 확장 가능" not in sidebar_text
+    assert [item.key for item in app.sidebar.selectbox] == ["forecast_quarter"]
+    assert [item.key for item in app.sidebar.button] == ["forecast_refresh"]
+    idx_glossary = next(i for i, text in enumerate(sidebar_md) if "증권가 예상 평균" in text)
+    idx_target = next(i for i, text in enumerate(sidebar_md) if "분석 대상 및 활용 데이터" in text)
+    idx_current = next(i for i, text in enumerate(sidebar_md) if "- 현재 자료: exports_normal.csv" in text)
+    idx_source = next(i for i, text in enumerate(sidebar_md) if "자료 출처" in text)
+    assert idx_glossary < idx_target < idx_current < idx_source
     reports = _dataframe_with(app, "핵심 포인트")
     assert len(reports) == n
     assert ("확인" in reports.columns) == q4_pending  # 저장소 리포트는 모두 원문 대조 완료면 열 없음
@@ -204,6 +216,9 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
     assert "export_usd" not in errors  # 내부 열 이름은 화면에 나오지 않음
     assert "고치는 방법:" in "\n".join(item.value for item in app.markdown)
     assert not any("분석 결과 한눈에 보기" in header.value for header in app.subheader)  # 아래 구역을 그리지 않고 멈춤
+    start_sidebar = _shown(app.sidebar.markdown)
+    assert "분석 대상 및 활용 데이터" in start_sidebar and "자료 출처" in start_sidebar
+    assert "현재 자료:" not in start_sidebar and list(app.sidebar.selectbox) == []
     assert not (tmp_path / "data" / "exports.csv").exists()
 
     # 2) 데이터 로드 뒤 ⑤ 탭 교체 실패: st.stop 없이 탭 안 오류만 보이고 기존 요약·①~④ 탭·exports.csv 유지
@@ -430,7 +445,7 @@ if not hasattr(_lm, "_test_calls"):
 
     def retry(app):
         observed["before"] = "\n".join(item.value for item in app.warning)
-        app.button(key="details_llm_retry").click().run()
+        app.button(key="forecast_llm_retry").click().run()
         observed["after"] = "\n".join(item.value for item in app.warning)
 
     app = _run_app(tmp_path, monkeypatch, patch=patch, actions=retry)

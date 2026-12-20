@@ -33,24 +33,7 @@ import backend  # noqa: E402
 
 st.set_page_config(page_title="알트(ALT) 기업 매출 분석", layout="wide")
 st.title("알트(ALT): 기업 매출 분석 종합 서비스")
-st.caption("첫 사례: SK하이닉스 · 생산 거점의 수출 통계로 실적 발표 전에 분기 매출을 예상하고, 증권가 예상과 한 화면에서 비교")
 st.caption(backend.DISCLAIMER)
-
-with st.sidebar:
-    st.markdown("**분석 대상 기업**")
-    st.markdown(
-        "- SK하이닉스 (첫 사례)\n"
-        "- 생산 거점: 이천시, 청주시\n"
-        "- 수출 품목: 메모리 반도체(품목 번호 HS 854232)"
-    )
-    st.caption("다른 기업 확장 가능: 공장 지역·수출 품목·과거 매출 3가지 필요 (현재 검증: SK하이닉스)")
-    st.divider()
-    st.markdown("**자료 출처**")
-    st.caption(
-        "- 증권가 예상 평균: 금융정보업체 FnGuide 집계\n"
-        "- 증권사 리포트: 알트 팀이 AI로 요약 후 원문 대조 확인"
-    )
-    st.divider()
 
 
 # =============================================================================
@@ -110,16 +93,43 @@ def _format_consistency_ko(status: object) -> str:
     return _CONSISTENCY_LABELS.get(text, text)
 
 
-def _render_sidebar_glossary() -> None:
-    """사이드바 최하단에 접이식 용어 사전을 한 번만 그린다."""
+def _render_sidebar_info() -> None:
+    """사이드바 공통 정보(용어 사전, 분석 대상 및 활용 데이터, 자료 출처)를 한 번만 그린다.
+
+    데이터 로드 전 시작 화면에서는 '현재 자료' 줄을 생략하고, 데이터 로드 뒤에는
+    render_forecast() 다음에서 호출해 대상 분기 선택 아래에 그린다.
+    """
+    upload = st.session_state.get("upload_result")
     with st.sidebar:
         with st.expander("어려운 용어 쉽게 보기"):
             st.markdown("\n".join(f"- **{term}**: {desc}" for term, desc in _GLOSSARY_ITEMS))
+        st.divider()
+        st.markdown("**분석 대상 및 활용 데이터**")
+        info_lines = [
+            "- 기업: SK하이닉스",
+            "- 생산 거점: 이천시, 청주시 메모리 반도체(HS 854232)",
+            "- 활용 데이터: 관세청 수출, 한국은행 환율, 증권가 예상 평균, 증권사 리포트",
+        ]
+        if upload is not None:
+            display_name = st.session_state.get("upload_display_name") or str(upload["key"][0])
+            source_label = (
+                f"{_md_plain(display_name)} (예시 데이터)"
+                if st.session_state.get("upload_is_sample")
+                else _md_plain(display_name)
+            )
+            info_lines.append(f"- 현재 자료: {source_label}")
+        st.markdown("\n".join(info_lines))
+        st.divider()
+        st.markdown("**자료 출처**")
+        st.caption(
+            "- 증권가 예상 평균: 금융정보업체 FnGuide 집계\n"
+            "- 증권사 리포트: 알트 팀이 AI로 요약 후 원문 대조 확인"
+        )
 
 
 def _stop_with_sidebar() -> None:
     """시작 화면에서 멈추기 전에 사이드바 정보를 먼저 그린 뒤 실행을 중단한다."""
-    _render_sidebar_glossary()
+    _render_sidebar_info()
     st.stop()
 
 
@@ -421,10 +431,10 @@ def render_forecast(upload: dict) -> dict | None:
     quarter = _select_forecast_quarter()
     refresh = st.sidebar.button(
         "최신 자료로 다시 예측",
-        type="primary",
+        type="secondary",
         key="forecast_refresh",
         width="stretch",
-        help="- 확정 매출·환율 자료가 바뀐 경우 새로 계산\n"
+        help="- 확정 매출, 환율 자료가 바뀐 경우 새로 계산\n"
         "- 같은 분기는 보관한 결과를 재사용하므로 다시 계산하려면 클릭",
     )
     st.sidebar.divider()
@@ -495,7 +505,7 @@ def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple
         high = forecast.get("upper_krw")
         if _is_real_number(est) and _is_real_number(low) and _is_real_number(high) and est > 0:
             band_width = float((high - low) / est * 100.0)
-            wide_band = band_width > 30.0
+            wide_band = band_width > backend.WIDE_BAND_PCTP
 
     band_method = forecast.get("band_method")
     half_width = forecast.get("band_half_width_pct")
@@ -520,7 +530,7 @@ def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple
             parts.append("분기 3개월 수출 모두 반영")
     if band_width is not None:
         if wide_band:
-            parts.append(f"예상 범위 폭이 예상 매출의 {band_width:.1f}%로 넓음 (30% 초과)")
+            parts.append(f"예상 범위 폭이 예상 매출의 {band_width:.1f}%로 넓음 ({backend.WIDE_BAND_PCTP:.0f}% 초과)")
         else:
             parts.append(f"예상 범위 폭은 예상 매출의 {band_width:.1f}%")
     parts.append(f"산출 근거: {basis}")
@@ -598,7 +608,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
 
     with st.container(border=True):
         st.subheader(
-            f"{quarter_ko} 분석 결과 한눈에 보기",
+            f"SK하이닉스 {quarter_ko} 분석 결과 한눈에 보기",
             help="- 생산 거점(이천·청주) 메모리 반도체 수출 통계로 이번 분기 매출을 예상하고 증권가 평균과 비교한 핵심 요약",
         )
         col1, col2, col3, col4 = st.columns([1.05, 1.35, 1.35, 1.0])
@@ -1443,7 +1453,7 @@ def _show_llm_status(llm: dict | None) -> None:
         return
     if llm["llm_message"]:
         st.warning(f"- {llm['llm_message']}\n- 상태: {llm['llm_status']}")
-        if llm["retryable"] and st.button("AI 브리프 다시 받기", key="details_llm_retry"):
+        if llm["retryable"] and st.button("AI 브리프 다시 받기", key="forecast_llm_retry"):
             st.session_state.forecast_cache_key = None
             st.rerun()
     elif llm["usage"]:
@@ -1483,7 +1493,7 @@ def _raw_column_labels(raw: object) -> dict[str, str]:
 try:
     upload = load_upload()
     result = render_forecast(upload)
-    _render_sidebar_glossary()
+    _render_sidebar_info()
     tab_consensus, tab_reports, tab_exports, tab_details, tab_upload = st.tabs(
         [
             "① 시장 기대 비교",

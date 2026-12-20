@@ -726,7 +726,7 @@ def test_sec7_llm_failure_shows_cause_without_exception_text(tmp_path, monkeypat
         assert not app.exception and len(state.requests) == 2  # 가이던스 1번, 브리프 1번 (재시도 없음)
         warnings = "\n".join(warning.value for warning in app.warning)
         assert llm_module.LLM_STATUS_MESSAGES[llm_module.LLM_STATUS_AUTH][0] in warnings and "상태: auth" in warnings
-        assert "details_llm_retry" not in _button_keys(app)
+        assert "forecast_llm_retry" not in _button_keys(app)
         assert "invalid x-api-key" not in _screen_text(app)
         _assert_no_internal_details(_screen_text(app), tmp_path)
 
@@ -894,9 +894,9 @@ def test_sec8_retryable_llm_failure_offers_retry_and_recovers(tmp_path, monkeypa
         assert not app.exception
         warnings = "\n".join(warning.value for warning in app.warning)
         assert llm_module.LLM_STATUS_MESSAGES[llm_module.LLM_STATUS_CONNECTION][0] in warnings
-        assert "details_llm_retry" in _button_keys(app)
+        assert "forecast_llm_retry" in _button_keys(app)
         calls_before = len(state.requests)  # outcomes가 비었으므로 다음 호출부터는 정상 응답
-        app.button(key="details_llm_retry").click().run()
+        app.button(key="forecast_llm_retry").click().run()
         assert not app.exception and len(state.requests) == calls_before + 2
         assert "상태: connection" not in "\n".join(warning.value for warning in app.warning)
         assert any("실제 Claude 응답" in caption.value for caption in app.caption)
