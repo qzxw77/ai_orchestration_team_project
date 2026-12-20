@@ -11,7 +11,7 @@
 필요한 것: .env의 CUSTOMS_API_KEY, ECOS_API_KEY, data/actuals.csv. 실제 LLM은 USE_MOCK=false와 ANTHROPIC_API_KEY가 있어야 쓴다 (기본은 mock).
 아래 단계 함수는 화면에 출력하지 않고 결과만 돌려주므로 Streamlit app.py가 `import backend`로 그대로 불러 쓴다.
     refresh_data, check_api, run_forecast, read_exports, read_uploaded_csv, import_exports,
-    exports_chart_table, list_target_quarters, default_target_quarter
+    exports_chart_table, list_target_quarters, default_target_quarter, quarter_reflected_months_text
     quarter_text, quarterly_display_table, history_display_table, exports_display_table (표시용 표: 억 달러, 조 원 단위 문자열)
     run_consensus, quarter_track_table, track_summary, consensus_window, consensus_window_history,
     consensus_timeline_table, consensus_display_table (컨센서스 비교: data/consensus.csv 읽기만 함)
@@ -458,15 +458,103 @@ def exports_chart_long(exports: pd.DataFrame, last_months: int = CHART_MONTHS) -
     ].sort_values(["ym", "region"]).reset_index(drop=True)
 
 
-def list_target_quarters(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> list[str]:
-    """대상 분기 선택 목록을 만든다: 진행 중인 분기 + 수출 자료가 있는 분기.
+# list_target_quarters와 default_target_quarter가 같은 Rerun에서 estimate_revenue를 두 번 돌리지 않도록
+# 입력 파일 내용 해시와 함수 기준으로 예측 가능 분기 목록을 공유한다
+_FORECASTABLE_CACHE: dict[str, tuple[tuple[object, ...], list[str]]] = {}
+
+
+def _file_digest(path: Path) -> str | None:
+    """파일 내용 해시를 돌려준다. 파일이 없으면 None."""
+    if not path.is_file():
+        return None
+    return hashlib.blake2b(path.read_bytes(), digest_size=16).hexdigest()
+
+
+def _forecastable_quarters(data_dir: Path = DEFAULT_DATA_DIR) -> list[str] | None:
+    """매출 예측이 가능한 분기(estimate_revenue status == 'ok')를 최근 순으로 돌려준다.
+
+    list_target_quarters와 default_target_quarter가 같은 판정을 공유해 Rerun마다 한 번만 계산한다.
+    actuals.csv를 읽을 수 없으면(없거나 형식 오류) None을 돌려줘 호출부가 전체 목록으로 안전 폴백한다.
+    """
+    paths = _paths(data_dir)
+    cache_key = str(Path(data_dir).resolve())
+    fingerprint = (
+        _file_digest(paths["exports"]),
+        _file_digest(paths["fx"]),
+        _file_digest(paths["actuals"]),
+        id(data_loader.load_actuals),
+        id(forecaster.estimate_revenue),
+    )
+    cached = _FORECASTABLE_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return list(cached[1])
+
+    try:
+        actuals = data_loader.load_actuals(str(paths["actuals"]))
+    except (FileNotFoundError, ValueError):
+        return None
+    exports = read_exports(data_dir)
+    if len(exports) == 0:
+        result: list[str] = []
+    else:
+        fx = _read_table(paths["fx"], data_loader.FX_COLUMNS, float_columns=("usdkrw",))
+        quarterly = preprocess.aggregate_quarterly(exports, fx)
+        candidates = sorted({str(quarter) for quarter in quarterly["quarter"].dropna()}, reverse=True)
+        result = [
+            quarter
+            for quarter in candidates
+            if forecaster.estimate_revenue(quarterly, actuals, quarter, exports_df=exports)["status"]
+            == forecaster.FORECAST_STATUS_OK
+        ]
+    _FORECASTABLE_CACHE[cache_key] = (fingerprint, result)
+    return list(result)
+
+
+def list_target_quarters(
+    data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None, forecastable_only: bool = True
+) -> list[str]:
+    """대상 분기 선택 목록을 만든다.
+
+    기본값(forecastable_only=True): 두 지역 수출, 환율, 과거 4개 분기 실적을 모두 충족해
+    estimate_revenue status가 ok인 분기만 최근 순으로 돌려준다.
+    예측 가능한 분기가 0개이거나 actuals.csv를 읽을 수 없으면 전체 목록(수출 자료 분기 + 진행 중인 분기)으로 폴백한다.
 
     Returns:
         "YYYYQn" 목록 (최근 분기부터).
     """
+    if forecastable_only:
+        forecastable = _forecastable_quarters(data_dir)
+        if forecastable:
+            return forecastable
     quarters = {_quarter_of(ym) for ym in read_exports(data_dir)["ym"].dropna()}
     quarters.add(_quarter_of((today or date.today()).strftime("%Y-%m")))
     return sorted(quarters, reverse=True)
+
+
+def quarter_reflected_months_text(exports: pd.DataFrame, quarter: str) -> str:
+    """대상 분기에서 두 지역 수출이 모두 집계된 달을 짧은 한글 기간 문구로 돌려준다.
+
+    예: '10월 반영', '10~11월 반영', '10~12월 반영', 비연속 달은 '10, 12월 반영'.
+    집계된 달이 없거나 분기 형식이 틀리면 '-'.
+    """
+    if not isinstance(quarter, str) or not isinstance(exports, pd.DataFrame) or len(exports) == 0:
+        return "-"
+    if not {"ym", "region"} <= set(exports.columns):
+        return "-"
+    try:
+        _validate_quarter(quarter)
+    except ValueError:
+        return "-"
+    quarter_months = set(_quarter_months(quarter))
+    reflected = [ym for ym in _complete_months(exports) if ym in quarter_months]
+    if not reflected:
+        return "-"
+    month_nums = [int(ym[5:7]) for ym in reflected]
+    if len(month_nums) == 1:
+        return f"{month_nums[0]}월 반영"
+    if month_nums[-1] - month_nums[0] + 1 == len(month_nums):
+        return f"{month_nums[0]}~{month_nums[-1]}월 반영"
+    return f"{', '.join(str(month) for month in month_nums)}월 반영"
 
 
 def _single_quarter_text(text: str) -> str:
@@ -554,13 +642,17 @@ def exports_display_table(exports: pd.DataFrame) -> pd.DataFrame:
 
 
 def default_target_quarter(data_dir: Path = DEFAULT_DATA_DIR, today: date | None = None) -> str:
-    """기본 대상 분기를 고른다: 두 지역 수출이 모두 있는 가장 최근 달의 분기.
+    """기본 대상 분기를 고른다: 예측 가능한 가장 최근 분기.
 
+    예측 가능한 분기가 없거나 actuals.csv를 읽을 수 없으면 두 지역 수출이 모두 있는 가장 최근 달의 분기로 폴백한다.
     진행 중인 분기는 첫 달 자료가 공표되는 15일 무렵까지 자료가 0개월이라 바로 고르면 no_data가 된다.
 
     Returns:
         "YYYYQn". 저장된 자료가 없으면 진행 중인 분기.
     """
+    forecastable = _forecastable_quarters(data_dir)
+    if forecastable:
+        return forecastable[0]
     complete = _complete_months(read_exports(data_dir))
     if complete:
         return _quarter_of(complete[-1])

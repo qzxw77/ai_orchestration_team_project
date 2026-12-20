@@ -457,8 +457,8 @@ def _select_forecast_quarter() -> str:
         index=index,
         format_func=backend.quarter_text,
         key="forecast_quarter",
-        help="- 선택 가능: 수출 자료가 있는 분기 + 진행 중인 분기\n"
-        "- 기본값: 이천시·청주시 수출이 모두 집계된 가장 최근 달의 분기",
+        help="- 예측 가능한 분기만 표시 (두 지역 수출, 환율, 과거 4개 분기 실적 필요)\n"
+        "- 기본값: 예측 가능한 가장 최근 분기",
     )
 
 

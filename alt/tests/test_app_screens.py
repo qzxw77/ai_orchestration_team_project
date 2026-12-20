@@ -30,7 +30,7 @@ MULTI_ROWS = (
 
 
 def _run_app(
-    tmp_path, monkeypatch, reports_text=None, quarter=None, upload=None, remove=(), patch="", actions=None
+    tmp_path, monkeypatch, reports_text=None, actuals_text=None, quarter=None, upload=None, remove=(), patch="", actions=None
 ):
     from streamlit.testing.v1 import AppTest
 
@@ -43,6 +43,8 @@ def _run_app(
         (data / name).unlink()
     if reports_text is not None:
         (data / "reports.csv").write_text(reports_text, encoding="utf-8")
+    if actuals_text is not None:
+        (data / "actuals.csv").write_text(actuals_text, encoding="utf-8")
     upload = Path(upload) if upload is not None else SAMPLE_UPLOAD
     wrapper = tmp_path / "app_wrapper.py"
     wrapper.write_text(textwrap.dedent(f"""
@@ -134,26 +136,23 @@ def test_ap02_past_quarter_with_uploaded_rows(tmp_path, monkeypatch):
     assert "실적 104.6조 원 대비 리포트 평균 오차" in markdown and "다른 증권사와 차이가 큰 예상 1건: C증권" in markdown
 
 
-def test_e2e06_announced_verdicts_and_insufficient_history_in_screen(tmp_path, monkeypatch):
+def test_e2e06_announced_verdicts_and_forecastable_quarter_options(tmp_path, monkeypatch):
     observed = {}
 
     def select_quarters(app):
+        observed["options"] = list(app.sidebar.selectbox(key="forecast_quarter").options)
         for quarter in ("2026Q3", "2026Q1", "2025Q2"):
             app.sidebar.selectbox(key="forecast_quarter").set_value(quarter).run()
             observed[quarter] = {metric.label: metric.value for metric in app.metric}
-        app.sidebar.selectbox(key="forecast_quarter").set_value("2024Q1").run()
-        observed["2024Q1"] = {
-            "warnings": "\n".join(item.value for item in app.warning),
-            "markdown": "\n".join(item.value for item in app.markdown),
-            "subheaders": {item.value for item in app.subheader},
-            "brief_shown_for_2026Q3": any("AI 핵심 요약 브리프 (2026년 3분기)" in item.value for item in app.markdown),
-        }
         app.sidebar.selectbox(key="forecast_quarter").set_value("2026Q4").run()
         observed["2026Q4"] = {metric.label: metric.value for metric in app.metric}
 
     app = _run_app(tmp_path, monkeypatch, quarter="2026Q3", actions=select_quarters)
 
     assert not app.exception
+    assert len(observed["options"]) == 8
+    assert observed["options"][0] == "2026Q4" and observed["options"][-1] == "2025Q1"
+    assert not any(quarter.startswith("2024Q") for quarter in observed["options"])
     # 상단 요약 카드 '증권가 예상 대비'는 화면 판정(괄호 안 내부 판정), 탭 ① '판정 결과'는 화면 판정만
     assert observed["2026Q3"]["알트 예상 매출"] == "104.4조 원"
     assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준 (부합)"
@@ -164,10 +163,6 @@ def test_e2e06_announced_verdicts_and_insufficient_history_in_screen(tmp_path, m
     assert observed["2025Q2"]["알트 예상 매출"] == "25.6조 원"
     assert observed["2025Q2"]["증권가 예상 대비"] == "예상보다 높음 (상회)"
     assert observed["2025Q2"]["판정 결과"] == "예상보다 높음"
-    assert "2024년 1분기 매출 예상 불가" in observed["2024Q1"]["warnings"]
-    assert "AI 핵심 요약 브리프 (2024년 1분기)" not in observed["2024Q1"]["markdown"]
-    assert not observed["2024Q1"]["brief_shown_for_2026Q3"]  # 앞 분기 브리프가 남아 있지 않음
-    assert "증권사 리포트 종합" in observed["2024Q1"]["subheaders"]
     assert observed["2026Q4"]["알트 예상 매출"] == "131.7조 원"
 
 
@@ -303,10 +298,17 @@ def test_ap08_missing_actuals_shows_forecast_error_and_other_sections(tmp_path, 
 
 
 def test_ap09_insufficient_history_keeps_exports_and_hides_brief(tmp_path, monkeypatch):
-    app = _run_app(tmp_path, monkeypatch, quarter="2024Q1")
+    """actuals.csv가 3개 분기뿐이면 예측 가능 분기 0개 -> 전체 목록 폴백과 insufficient_history 안내를 확인한다."""
+    actuals_lines = (ALT_DIR / "data" / "actuals.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    short_actuals = "".join(actuals_lines[:4])
+    app = _run_app(tmp_path, monkeypatch, actuals_text=short_actuals, quarter="2024Q1")
 
     assert not app.exception
-    assert "2024년 1분기 매출 예상 불가" in "\n".join(item.value for item in app.warning)
+    options = list(app.sidebar.selectbox(key="forecast_quarter").options)
+    assert len(options) == 12 and "2024Q1" in options
+    warnings = "\n".join(item.value for item in app.warning)
+    assert "2024년 1분기 매출 예상 불가" in warnings
+    assert "비교할 과거 실적 4개 분기 미만" in warnings
     assert not any("AI 핵심 요약 브리프" in item.value for item in app.markdown)
     assert any("올린 원본 CSV" in str(tab.label) for tab in app.tabs)
 
