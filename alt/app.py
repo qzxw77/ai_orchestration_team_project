@@ -44,12 +44,6 @@ _COLOR_CONSENSUS = "#D97706"
 _COLOR_ACTUAL = "#1F2937"
 _COLOR_BROKER = "#94A3B8"
 
-_VERDICT_BADGE_LABELS = {
-    "상회 전망": "예상보다 높음 (상회)",
-    "부합": "예상 수준 (부합)",
-    "하회 전망": "예상보다 낮음 (하회)",
-    "비교 불가": "비교 불가",
-}
 _ANOMALY_LABELS = {
     "정상": "급등락 없음(정상)",
     "급증": "평소보다 급증",
@@ -63,22 +57,19 @@ _CONSISTENCY_LABELS = {
 }
 _GLOSSARY_ITEMS = (
     ("증권가 예상 평균 (컨센서스)", "여러 증권사 애널리스트가 내놓은 이번 분기 매출 예상치의 평균"),
-    ("알트 예상 매출", "이천·청주 메모리 반도체 수출 통계와 환율로 계산한 분기 매출 예상치"),
+    ("알트 예상 매출", "이천, 청주 메모리 반도체 수출 통계와 환율로 계산한 분기 매출 예상치"),
     ("예상 범위", "과거 같은 방식으로 계산했을 때 실제 매출 오차의 60%가 들어온 구간"),
-    ("수출 대비 매출 배수", "원화로 바꾼 수출액 1원어치가 기업 매출 몇 원으로 이어지는지 보여주는 배수"),
-    ("필요한 수출액 (함의 수출)", "증권가나 리포트가 예상한 매출이 나오려면 이천·청주에서 나와야 할 분기 수출 규모"),
-    ("회사 전망 (가이던스)", "회사가 지난 분기 실적 발표회(컨퍼런스콜)에서 밝힌 다음 분기 출하·가격 전망"),
-    ("깜짝 실적 여부 (서프라이즈)", "실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높거나(상회) 낮았던(하회) 경우"),
-    ("평균 오차율 (MAPE)", "과거 예상치가 실제 매출과 평균 몇 % 빗나갔는지 나타내는 지표"),
+    ("수출 대비 매출 배수", "원화로 바꾼 수출액 1원어치가 기업 매출 몇 원으로 이어지는지 보여 주는 배수"),
+    ("필요한 수출액", "증권가나 리포트가 예상한 매출이 나오려면 이천, 청주에서 나와야 할 분기 수출 규모"),
+    ("회사 전망 (가이던스)", "회사가 지난 분기 실적 발표회(컨퍼런스콜)에서 밝힌 다음 분기 출하와 가격 전망"),
     ("단순 기준", "매 분기 무조건 '예상 수준'이라고만 답했을 때 맞힌 횟수 (알트 성적 비교 기준)"),
 )
 
 
-def _format_verdict_ko(verdict: object, with_tag: bool = False) -> str:
+def _format_verdict_ko(verdict: object) -> str:
     """판정 문구를 초보자 친화 표현으로 바꾼다."""
     text = str(verdict) if verdict is not None else "비교 불가"
-    mapping = _VERDICT_BADGE_LABELS if with_tag else backend.VERDICT_LABELS
-    return mapping.get(text, text)
+    return backend.VERDICT_LABELS.get(text, text)
 
 
 def _format_anomaly_ko(anomaly: object) -> str:
@@ -486,7 +477,7 @@ def _is_real_number(value: object) -> bool:
 
 
 def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple[bool, str]:
-    """상단 요약 카드의 신뢰도·한계 안내 배너 문구와 주의 강조(warning) 여부를 만든다."""
+    """상단 요약 카드의 분석 참고 배너 문구와 주의 강조(warning) 여부를 만든다."""
     forecast = result.get("forecast") or {}
     months = forecast.get("months_available")
     has_months = isinstance(months, int) and not isinstance(months, bool)
@@ -522,23 +513,26 @@ def _reliability_banner_info(result: dict, consensus_view: dict | None) -> tuple
         basis = "과거 오차 기반"
 
     is_caution = (has_months and months <= 1) or wide_band
-    parts: list[str] = []
+    items: list[str] = []
     if has_months:
         if months < 3:
-            parts.append(f"분기 3개월 중 {months}개월 수출만 반영 (남은 {3 - months}개월은 월평균 보정)")
+            items.append(f"분기 3개월 중 {months}개월 수출만 반영 (남은 {3 - months}개월은 월평균 보정)")
         else:
-            parts.append("분기 3개월 수출 모두 반영")
+            items.append("분기 3개월 수출 모두 반영")
     if band_width is not None:
         if wide_band:
-            parts.append(f"예상 범위 폭이 예상 매출의 {band_width:.1f}%로 넓음 ({backend.WIDE_BAND_PCTP:.0f}% 초과)")
+            items.append(f"예상 범위 폭: 예상 매출의 {band_width:.1f}% ({backend.WIDE_BAND_PCTP:.0f}% 초과)")
         else:
-            parts.append(f"예상 범위 폭은 예상 매출의 {band_width:.1f}%")
-    parts.append(f"산출 근거: {basis}")
+            items.append(f"예상 범위 폭: 예상 매출의 {band_width:.1f}%")
+    items.append(f"산출 근거: {basis}")
 
-    body = " · ".join(parts)
-    if is_caution:
-        return True, f"**분석 신뢰도·한계 (주의):** {body} → 불확실성이 크므로 단독 판단보다 보조 참고용"
-    return False, f"**분석 신뢰도·한계:** {body}"
+    header = (
+        "**분석 참고 (주의):** 불확실성이 크므로 단독 판단보다 보조 참고용"
+        if is_caution
+        else "**분석 참고:**"
+    )
+    bullets = "\n".join(f"- {item}" for item in items)
+    return is_caution, f"{header}\n\n{bullets}"
 
 
 def _format_guidance_comparison(result: dict) -> str:
@@ -555,7 +549,7 @@ def _format_guidance_comparison(result: dict) -> str:
     f_dir = consistency.get("forecast_direction")
     g_dir = consistency.get("guidance_direction")
     if f_dir and g_dir:
-        return f"**{label}** (알트 예상 {f_dir} · 회사 전망 {g_dir})"
+        return f"**{label}** (알트 예상 {f_dir}, 회사 전망 {g_dir})"
     return f"**{label}**"
 
 
@@ -575,43 +569,50 @@ def _guidance_unknown_reason(result: dict, guidance: dict, consistency: dict) ->
     if g_dir is None:
         outlook = guidance.get("price_outlook")
         if outlook == "보합":
-            return "회사 가격 전망이 보합이라 상승·하락 방향 비교 불가"
+            return "회사 가격 전망이 보합이라 방향 비교 불가"
         if outlook in ("언급없음", "NA", None):
-            return "회사 발표에 뚜렷한 가격·출하 방향 언급 없음"
+            return "회사 발표에 뚜렷한 가격과 출하 방향 언급 없음"
         return "회사 발표의 가격 전망과 D램 출하 방향이 엇갈림"
     return "방향 비교에 필요한 정보 부족"
 
 
 def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> None:
-    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 신뢰도·한계 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
+    """상단 고정 '한눈에 보기' 요약 카드에 핵심 지표 4개, 분석 참고 배너, AI 브리프, 보조 상태를 함께 보여 준다."""
     facts = result["facts"]
     forecast = result.get("forecast") or {}
+    quarter_code = result.get("target_quarter") or forecast.get("quarter")
     quarter_ko = backend.quarter_text(facts["quarter"])
 
-    verdict_display = "비교 불가"
+    verdict_display = "-"
     verdict_delta = None
     if consensus_view is not None and consensus_view["comparison"]["status"] == "ok":
-        verdict_display = _format_verdict_ko(consensus_view["facts"]["verdict"], with_tag=True)
-        verdict_delta = f"증권가 평균 {consensus_view['facts']['consensus']}"
+        verdict_display = _format_verdict_ko(consensus_view["facts"]["verdict"])
+        verdict_delta = f"증권가 예상 평균 {consensus_view['facts']['consensus']}"
 
     qoq_text = facts["qoq"]
     qoq_delta = f"{qoq_text} (지난 분기 대비)" if qoq_text not in ("-", "확인 불가") else None
 
     months_available = forecast.get("months_available")
     if isinstance(months_available, int) and not isinstance(months_available, bool):
-        months_value = f"3개월 중 {months_available}개월"
+        months_value = f"{months_available} / 3개월"
     else:
         months_value = facts["months"]
+    reflected_text = backend.quarter_reflected_months_text(result.get("exports"), quarter_code)
+    months_delta = reflected_text if reflected_text != "-" else None
 
     half_width = forecast.get("band_half_width_pct")
-    range_delta = f"과거 오차 ±{float(half_width):.1f}% 적용" if _is_real_number(half_width) else None
+    range_delta = (
+        f"과거 오차 ±{float(half_width):.1f}% 적용"
+        if forecast.get("band_method") != "ratio_range" and _is_real_number(half_width)
+        else None
+    )
 
     with st.container(border=True):
         st.subheader(
             f"SK하이닉스 {quarter_ko} 분석 결과 한눈에 보기",
-            help="- 생산 거점(이천·청주) 메모리 반도체 수출 통계로 이번 분기 매출을 예상하고 증권가 평균과 비교한 핵심 요약",
+            help="- 생산 거점(이천, 청주) 메모리 반도체 수출 통계로 이번 분기 매출을 예상하고 증권가 예상 평균과 비교한 핵심 요약",
         )
-        col1, col2, col3, col4 = st.columns([1.05, 1.35, 1.35, 1.0])
+        col1, col2, col3, col4 = st.columns([1.0, 1.35, 1.0, 0.9])
         col1.metric(
             "알트 예상 매출",
             facts["estimate"],
@@ -625,6 +626,7 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
             facts["range"],
             delta=range_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 실제 매출이 들어올 가능성이 높은 예상 구간\n"
             "- 해석: 반영된 수출 개월이 적을수록 범위가 넓어짐\n"
             "- 산출: 과거 같은 방식으로 예상했을 때 오차의 60%가 들어온 폭을 양쪽에 적용",
@@ -634,14 +636,16 @@ def _show_forecast_summary_card(result: dict, consensus_view: dict | None) -> No
             verdict_display,
             delta=verdict_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 증권사들이 내놓은 매출 예상 평균(컨센서스)과 알트 예상 범위의 비교 결과\n"
-            "- 해석: 증권가 평균이 알트 범위 아래면 '예상보다 높음', 범위 안이면 '예상 수준', 위면 '예상보다 낮음'",
+            "- 해석: 증권가 예상 평균이 알트 범위 아래면 '예상보다 높음', 범위 안이면 '예상 수준', 위면 '예상보다 낮음'",
         )
         col4.metric(
             "반영된 수출",
             months_value,
-            delta="분기 3개월 기준",
+            delta=months_delta,
             delta_color="off",
+            delta_arrow="off",
             help="- 뜻: 이번 분기 3개월 중 관세청 수출 통계가 공표된 개월 수\n"
             "- 해석: 아직 나오지 않은 달은 지금까지의 월평균으로 보정해 계산\n"
             "- 반영된 달이 적을수록 예상의 불확실성 증가",
@@ -672,7 +676,7 @@ def _show_forecast_error(quarter: str, exc: Exception) -> None:
     quarter_ko = backend.quarter_text(quarter)
     if isinstance(exc, FileNotFoundError):  # 원문에는 PC의 전체 경로와 영어 문장이 들어 있어 그대로 보여 주지 않는다
         st.error(f"**{quarter_ko} 매출 예측 실패**\n\n- 원인: 확정 분기 매출 파일(data/actuals.csv) 없음", icon="🚫")
-        st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재·파일 이름")
+        st.markdown("- 확인할 곳: 저장소 `data` 폴더 안 `actuals.csv` 존재와 파일 이름")
     else:  # backend의 ValueError 문장은 '필수 열 누락: ...'처럼 한국어 한 줄이다. 파일 값이 섞일 수 있어 서식 없이 보여 준다
         st.error(f"**{quarter_ko} 매출 예측 실패**\n\n- 원인: {_md_plain(exc)}", icon="🚫")
         st.markdown("- 확인할 곳: `data/actuals.csv` 형식, `data/transcripts/` 컨콜 파일 인코딩")
@@ -687,13 +691,6 @@ _VERDICT_NOTES = {
     "부합": "증권가 예상 평균이 알트 예상 범위 안 → 증권가 예상과 비슷한 실적 가능성",
     "하회 전망": "증권가 예상 평균 > 알트 예상 범위 상한 → 실제 매출이 증권가 예상에 못 미칠 가능성",
 }
-_TIMEPOINT_NOTES = {
-    "t1": "분기 3개월 중 1개월 수출만 반영된 초기 예상이라 오차가 큼 (참고: 같은 시점 증권가 평균 오차율 9.2%)",
-    "t2": "분기 3개월 중 2개월 수출이 반영된 시점 (참고: 같은 시점 증권가 평균 오차율 7.8%)",
-    "t3": "분기 3개월 수출이 모두 반영된 시점 (참고: 같은 시점 증권가 평균 오차율 5.3%)",
-}
-
-
 def render_consensus(result: dict | None) -> None:
     """알트 예상 범위와 증권가 예상 평균(컨센서스)을 비교해 판정, 그래프, 과거 검증 표를 보여 준다.
 
@@ -702,23 +699,22 @@ def render_consensus(result: dict | None) -> None:
         session_state와 위젯은 쓰지 않는다 (run_consensus는 부작용 없는 읽기라 Rerun마다 다시 계산해도 된다).
         FileNotFoundError, ValueError만 잡고 그 밖의 예외는 잡지 않는다. 실패해도 다른 구역은 계속 그려진다.
         판정과 지표는 예측 실행일 이전 최신 컨센서스로 정하고, 추이 그래프와 기록 표는
-        backend.consensus_window 기간(다음 발표 분기 기간)만 보여 준다.
+        backend.consensus_window 기간(직전 분기 실적 발표일~이번 분기 발표 전날)만 보여 준다.
         반환값은 None이다.
     """
+    section_help = (
+        "- 출처: 금융정보업체 FnGuide 집계 증권가 예상 평균\n"
+        "- 비교 대상: 주가가 아닌 분기 매출\n"
+        "- 추이 기간: 직전 분기 실적 발표일부터 이번 분기 실적 발표 전날까지"
+    )
+    st.markdown("#### 증권가 예상 평균과 비교", help=section_help)
     if result is None:
-        st.subheader("증권가 예상 평균과 비교")
         st.info("- 매출 예측 결과 없음 → 증권가 예상과 비교 불가")
         return
     view = _load_consensus_view(result)
     if view is None:
         return
     comparison, facts = view["comparison"], view["facts"]
-    section_help = (
-        f"- 출처: 금융정보업체 FnGuide 집계 증권가 예상 평균 (기준일: {facts['consensus_date']})\n"
-        "- 비교 대상: 주가가 아닌 분기 매출\n"
-        "- 추이 기간: 직전 분기 실적 발표일부터 이번 분기 발표 전날까지(다음 발표 분기·FQ1 기준)"
-    )
-    st.subheader("증권가 예상 평균과 비교", help=section_help)
 
     if comparison["status"] == "no_forecast":
         st.info("- 이 분기 매출 예상 없음 → 판정 불가")
@@ -742,26 +738,20 @@ def render_consensus(result: dict | None) -> None:
         help="- 계산: (알트 예상 매출 ÷ 증권가 예상 평균 - 1) × 100\n- 참고용 수치이며 판정은 차이가 아니라 예상 범위로 결정",
     )
     col4.metric(
-        "판정 결과",
+        "증권가 예상 대비",
         _format_verdict_ko(facts["verdict"]),
-        help="- 증권가 예상 평균이 알트 예상 범위(하한\\~상한) 안이면 '예상 수준(부합)'\n"
-        "- 범위 아래면 '예상보다 높음(상회)', 위면 '예상보다 낮음(하회)'",
+        help="- 증권가 예상 평균이 알트 예상 범위(하한\\~상한) 안이면 '예상 수준'\n"
+        "- 범위 아래면 '예상보다 높음', 위면 '예상보다 낮음'",
     )
 
     lines = [f"- 판정 근거: {_VERDICT_NOTES.get(facts['verdict'], _format_verdict_ko(facts['verdict']))}"]
-    if view["timepoint"] in _TIMEPOINT_NOTES:
-        lines.append(f"- 반영 시점: {_TIMEPOINT_NOTES[view['timepoint']]}")
     if view["timepoint_note"]:
         lines.append(f"- 주의: {view['timepoint_note']}")
-    if comparison["wide_band"]:
-        lines.append(
-            f"- 주의: 예상 범위가 넓음 (상하한 차이가 예상 매출의 {facts['band_width']}) → 판정은 참고용"
-        )
     actual = view["actual"]
     if actual["status"] == "ok":
         lines.append(
             f"- 실적 발표됨: 실제 매출 {backend.trillion_text(actual['actual_krw'])}, 알트 오차 {facts['actual_error']}, "
-            f"실제 매출은 알트 예상 {actual['position']} (결과 발표 뒤 다시 계산한 값)"
+            f"실제 매출은 알트 예상 {actual['position']} (실적 발표 뒤 다시 계산한 값)"
         )
     st.markdown("\n".join(lines))
     _show_consensus_band(view, result)
@@ -808,7 +798,7 @@ def _show_consensus_band(view: dict, result: dict) -> None:
         {"name": consensus_label, "value": consensus["consensus_revenue_krw"] / 1e12, "row": "매출(조 원)"},
     ]
     bar = alt.Chart(alt.Data(values=band)).mark_bar(height=26, opacity=0.22, color=_COLOR_ALT).encode(
-        x=alt.X("from:Q", title="매출 (조 원) · 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
+        x=alt.X("from:Q", title="매출 (조 원), 음영 = 알트 예상 범위", scale=alt.Scale(zero=False)),
         x2="to:Q",
         y=alt.Y("row:N", title=None, axis=None),
     )
@@ -917,7 +907,7 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
             value=True,
             key="consensus_hover_only",
             help="- 기본 상태: 겹침을 막기 위해 증권사 점에 마우스를 올리면 이름과 매출 예상 표시\n"
-            "- 해제 시: 최고·최저 주요 증권사 2곳의 이름을 그래프에 함께 표시",
+            "- 해제 시: 최고, 최저 주요 증권사 2곳의 이름을 그래프에 함께 표시",
         )
 
     shown = [(kind, hue) for kind, hue in zip(_TIMELINE_KINDS, _TIMELINE_COLORS) if (timeline["kind"] == kind).any()]
@@ -963,7 +953,7 @@ def _show_consensus_timeline(view: dict, result: dict) -> dict:
     st.altair_chart(alt.layer(*layers).properties(height=300), width="stretch")
     last_date = window["last_data_date"] or "-"
     lines = [f"- 증권가 예상 자료는 {last_date}까지 반영 (빈 오른쪽 구간 축소 표시)"]
-    alt_name = "결과 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
+    alt_name = "실적 발표 뒤 다시 계산한 값" if window["posthoc"] else f"{result['as_of']} 기준 예상 값"
     lines.append(f"- 알트 예상 매출: {alt_name}을 기간 전체 가로 점선으로 표시")
     if reports_view is not None and reports_view["summary"]["status"] == "ok":
         shown_count = int((timeline["kind"] == backend.KIND_BROKER).sum())
@@ -996,21 +986,19 @@ def _show_track_score_banner(summary: dict) -> None:
         if scored == eval_total
         else f"평가 기간 {eval_total}개 분기 중 자료가 있는 {scored}개 분기({_md_tilde(period_ko)}) 기준"
     )
-    headline = (
-        f"**과거 판정 적중률: {alt_hits} / {scored}회 ({hit_rate:.1f}%) · "
-        f"단순 기준('예상 수준' 고정) {baseline_hits}회**"
-    )
+    headline = f"**과거 판정 적중률: {alt_hits} / {scored}회 ({hit_rate:.1f}%)**"
     if alt_hits <= baseline_hits:
-        gap_note = (
-            "단순 기준과 동일"
-            if alt_hits == baseline_hits
-            else f"단순 기준보다 {baseline_hits - alt_hits}회 낮음"
-        )
-        st.warning(f"{headline} — {gap_note} ({scope_note}) → 단독 판단이 아닌 보조 참고용")
+        if alt_hits == baseline_hits:
+            compare_line = f"단순 기준('예상 수준' 고정)과 같은 {baseline_hits}회 → 단독 판단이 아닌 보조 참고용"
+        else:
+            compare_line = (
+                f"단순 기준('예상 수준' 고정) {baseline_hits}회보다 {baseline_hits - alt_hits}회 적음 "
+                "→ 단독 판단이 아닌 보조 참고용"
+            )
+        st.warning(f"{headline}\n\n- {compare_line}\n- {scope_note}")
     else:
-        st.info(
-            f"{headline} — 단순 기준 대비 +{alt_hits - baseline_hits}회 우위 ({scope_note}, 참고용)"
-        )
+        compare_line = f"단순 기준('예상 수준' 고정) {baseline_hits}회보다 {alt_hits - baseline_hits}회 많음"
+        st.info(f"{headline}\n\n- {compare_line}\n- {scope_note}, 참고용")
 
 
 def _show_quarter_track(result: dict) -> None:
@@ -1033,7 +1021,7 @@ def _show_quarter_track(result: dict) -> None:
         index=0,
         horizontal=True,
         key="consensus_track_period",
-        help="- 기본값은 최근 8개 분기 확대 표시 · 그래프를 드래그하거나 휠로 확대·이동 가능",
+        help="- 기본값: 최근 8개 분기\n- 전체 기간: 자료가 있는 모든 분기",
     )
     visible_quarters = all_quarters[-8:] if period_choice == "최근 8개 분기" else all_quarters
 
@@ -1084,13 +1072,20 @@ def _show_quarter_track(result: dict) -> None:
     st.altair_chart(alt.layer(*layers).properties(height=320).interactive(), width="stretch")
 
     track_table = backend.track_display_table(track)
-    st.dataframe(track_table, hide_index=True)
+    st.dataframe(
+        track_table,
+        hide_index=True,
+        column_config={
+            "적중": st.column_config.TextColumn(
+                "적중",
+                help="실제 매출이 증권가 예상 평균의 ±5.3% 안이면 '예상 수준'으로 보고 알트 판정과 같으면 O",
+            ),
+        },
+    )
     st.caption(
-        "- 선 구분: 실제 매출(짙은 실선) · 알트 예상 매출(파란 파선 + 음영 범위) · 증권가 예상 평균(주황 사각형 실선) · "
-        "그래프 드래그·휠로 확대/이동 가능\n"
-        "- 채운 점과 선: 지난 분기, 3개월 수출이 모두 나온 시점(분기 끝난 다음 달 16일) 기준으로 다시 계산한 값\n"
-        "- 속이 빈 마름모와 점선 범위: 실적 발표 전 현재 분기의 예상 값 (기준 시점이 달라 선으로 잇지 않음)\n"
-        "- 깜짝 실적 여부: 실제 매출이 증권가 예상 평균보다 5.3%(과거 증권가 예상 평균 오차율) 넘게 높으면 '상회', 낮으면 '하회'"
+        "- 선 구분: 실제 매출(짙은 실선), 알트 예상 매출(파란 파선과 음영 범위), 증권가 예상 평균(주황 사각형 실선)\n"
+        "- 채운 점과 선: 지난 분기, 3개월 수출이 모두 나온 시점(분기 끝난 다음 달 16일) 기준으로 실적 발표 뒤 다시 계산한 값\n"
+        "- 속이 빈 마름모와 점선 범위: 실적 발표 전 현재 분기의 예상 값 (기준 시점이 달라 선으로 잇지 않음)"
     )
 
 def _md_tilde(text: str) -> str:
@@ -1114,8 +1109,8 @@ def render_reports(result: dict | None) -> None:
         session_state는 쓰지 않는다. 위젯 key는 reports_로 시작한다.
         key_point는 st.dataframe으로만 보여 준다 (마크다운으로 해석하지 않음).
     """
-    st.subheader(
-        "증권사 리포트 종합",
+    st.markdown(
+        "#### 증권사 최신 리포트와 알트 예상 비교",
         help="- 알트 팀이 증권사 리포트 원문을 AI로 요약하고 원문과 대조해 정리한 자료\n"
         "- 한 증권사로 통계가 쏠리지 않도록 증권사별 최신 1건만 집계",
     )
@@ -1156,19 +1151,19 @@ def render_reports(result: dict | None) -> None:
         col2.metric(
             "증권가 예상에 필요한 수출",
             consensus_export,
-            help="- 증권가 예상 평균 매출이 나오려면 필요한 이천·청주 분기 수출 규모\n- 계산: 증권가 예상 평균 ÷ 수출 1달러당 매출",
+            help="- 증권가 예상 평균 매출이 나오려면 필요한 이천, 청주 분기 수출 규모\n- 계산: 증권가 예상 평균 ÷ 수출 1달러당 매출",
         )
         col3.metric(
             "리포트 평균에 필요한 수출",
             backend.export_text(export["mean_export_usd"]),
-            help="- 리포트 평균 예상 매출이 나오려면 필요한 이천·청주 분기 수출 규모",
+            help="- 리포트 평균 예상 매출이 나오려면 필요한 이천, 청주 분기 수출 규모",
         )
         col4.metric(
             "수출 1달러당 매출",
             f"{export['krw_per_export_usd']:,.0f}원",
             help="- 계산: 알트 예상 매출 ÷ 알트 분기 수출 예상 (= 수출 대비 매출 배수 × 분기 평균 환율)",
         )
-        st.caption("- 각 매출 예상이 나오려면 이천·청주에서 이번 분기 수출이 얼마나 필요한지 환산한 참고값")
+        st.caption("- 각 매출 예상이 나오려면 이천, 청주에서 이번 분기 수출이 얼마나 필요한지 환산한 참고값")
 
     highlights = backend.reports_highlights(view, consensus_view, result)
     if highlights:
@@ -1193,7 +1188,7 @@ def render_reports(result: dict | None) -> None:
     )
     lines = [
         f"- {scope}",
-        "- 핵심 포인트: 알트 팀이 리포트 원문을 AI로 요약한 한 줄 (원문은 링크로 연결, 투자의견·목표주가 미표시)",
+        "- 핵심 포인트: 알트 팀이 리포트 원문을 AI로 요약한 한 줄 (원문은 링크로 연결, 투자의견과 목표주가 미표시)",
     ]
     if backend.REPORTS_CHECKED_COLUMN in table.columns:
         lines.append("- 확인 전: 알트 팀이 원문과 최종 대조 중인 리포트 포함")
@@ -1303,16 +1298,15 @@ def render_exports(upload: dict) -> None:
     """
     imported = upload["imported"]
 
-    st.subheader("생산 거점 수출 현황 (이천시 · 청주시)")
-    st.caption("메모리 반도체 · 자료 반영 결과와 월별 수출 추이")
+    st.markdown("#### 자료 반영 결과와 월별 수출 (이천시, 청주시)")
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("올린 행", f"{imported['raw_rows']:,}행", help="- 불러온 CSV 전체 행 수")
-    col2.metric("분석에 쓴 행", f"{imported['clean_rows']:,}행", help="- 이천·청주 메모리 반도체 행만 골라 분석에 사용한 수")
-    col3.metric("새로 추가된 행", f"{imported['added']:,}행", help="- 기존 저장 자료에 없던 월·지역 행 수")
+    col2.metric("분석에 쓴 행", f"{imported['clean_rows']:,}행", help="- 이천, 청주 메모리 반도체 행만 골라 분석에 사용한 수")
+    col3.metric("새로 추가된 행", f"{imported['added']:,}행", help="- 기존 저장 자료에 없던 월, 지역 행 수")
     col4.metric("기존 행 갱신", f"{imported['updated']:,}행", help="- 기존 저장 자료에 이미 있어 새 값으로 바꾼 행 수")
 
-    st.caption("- 같은 월·지역 자료는 새 값으로 갱신, 없던 달은 추가 (아래 차트 필터는 그래프에만 적용)")
+    st.caption("- 같은 월, 지역 자료는 새 값으로 갱신, 없던 달은 추가 (아래 차트 필터는 그래프에만 적용)")
 
     # 다른 구역의 상태는 변경하지 않는다. 위젯 키가 오류 중단으로 지워졌으면 백업 키에서 복원한다.
     saved_months = st.session_state.get("exports_months_saved")
@@ -1338,7 +1332,7 @@ def render_exports(upload: dict) -> None:
     table = backend.exports_chart_table(imported["exports"], last_months=months)
 
     if len(table) == 0:
-        st.info("- 차트로 표시할 이천시·청주시 수출 자료 없음")
+        st.info("- 차트로 표시할 이천시, 청주시 수출 자료 없음")
         return
 
     options = list(table.columns)
@@ -1370,8 +1364,8 @@ def render_exports(upload: dict) -> None:
         return
 
     st.caption(
-        f"표시 구간 {table.index[0]} ~ {table.index[-1]} · 최근 {len(table)}개월 · "
-        "단위: 억 달러 · 출처: 관세청 시군구별 수출"
+        f"표시 구간 {table.index[0]} ~ {table.index[-1]}, 최근 {len(table)}개월, "
+        "단위: 억 달러, 출처: 관세청 시군구별 수출"
     )
 
     chart = (
@@ -1407,14 +1401,13 @@ def render_details(upload: dict, result: dict | None) -> None:
         result: render_forecast()의 반환값. None이면 예측에 딸린 부분(분기 집계, 예측 기록)은 건너뛴다
         (AI 요약 브리프는 상단 고정 요약 카드에서 표시한다)
     """
-    st.subheader("상세 데이터 표")
     if result is None:
         st.info("- 매출 예측 결과 없음 → 분기별 집계와 예측 기록은 표시 불가")
 
     tab_clean, tab_quarter, tab_history, tab_raw = st.tabs(["분석에 쓴 수출 자료", "분기별 집계", "예측 기록", "올린 원본 CSV"])
 
     with tab_clean:
-        st.caption("- 이천시·청주시 메모리 반도체 월별 수출 (저장 자료 + 이번 불러온 자료 전체)")
+        st.caption("- 이천시, 청주시 메모리 반도체 월별 수출 (저장 자료와 이번에 불러온 자료 전체)")
         exports_table = backend.exports_display_table(upload["imported"]["exports"])
         st.dataframe(exports_table, hide_index=True)
 
@@ -1431,13 +1424,13 @@ def render_details(upload: dict, result: dict | None) -> None:
             st.info("- 매출 예측 결과 없음 → 예측 기록 표시 불가")
         else:
             st.caption(
-                f"- {backend.quarter_text(result['target_quarter'])} 예측 실행 기록 · 같은 날 다시 실행하면 그날 값으로 갱신"
+                f"- {backend.quarter_text(result['target_quarter'])} 예측 실행 기록 (같은 날 다시 실행하면 그날 값으로 갱신)"
             )
             history_table = backend.history_display_table(result["history"])
             st.dataframe(history_table, hide_index=True)
 
     with tab_raw:
-        st.caption("- 불러온 CSV 원본 그대로 (다른 지역·품목 행 포함)")
+        st.caption("- 불러온 CSV 원본 그대로 (다른 지역과 품목 행 포함)")
         st.dataframe(upload["raw"], column_config=_raw_column_labels(upload["raw"]), hide_index=True)
 
 
@@ -1459,7 +1452,7 @@ def _show_llm_status(llm: dict | None) -> None:
     elif llm["usage"]:
         usage = llm["usage"]
         st.caption(
-            f"실제 Claude 응답 · 모델 {usage['model']} · 입력 {usage['input_tokens']:,} 토큰 · "
+            f"실제 Claude 응답: 모델 {usage['model']}, 입력 {usage['input_tokens']:,} 토큰, "
             f"출력 {usage['output_tokens']:,} 토큰"
         )
 

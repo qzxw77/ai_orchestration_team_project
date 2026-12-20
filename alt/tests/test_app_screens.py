@@ -122,15 +122,30 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
     app = _run_app(tmp_path, monkeypatch)
     assert not app.exception
     subheaders = {header.value for header in app.subheader}
-    assert {"SK하이닉스 2026년 4분기 분석 결과 한눈에 보기", "증권가 예상 평균과 비교", "증권사 리포트 종합"} <= subheaders
+    assert subheaders == {"SK하이닉스 2026년 4분기 분석 결과 한눈에 보기"}
+    markdowns = "\n".join(block.value for block in app.markdown)
+    for heading in (
+        "#### 증권가 예상 평균과 비교",
+        "#### 증권사 최신 리포트와 알트 예상 비교",
+        "#### 자료 반영 결과와 월별 수출 (이천시, 청주시)",
+        "#### 분석할 수출 자료 바꾸기",
+    ):
+        assert heading in markdowns
+    assert "반영 시점:" not in markdowns and "예상 범위가 넓음" not in markdowns
     records = _dataframe_with(app, "기준일")
     assert len(records) == 16 and records["기준일"].iloc[0] == "2026-10-28"
     captions = "\n".join(caption.value for caption in app.caption)
     assert "첫 사례" not in captions and "다른 기업 확장 가능" not in captions
+    assert "깜짝 실적" not in captions and "서프라이즈" not in captions
     assert "증권가 예상 자료는 2026-11-18까지 반영" in captions and f"최신 예상 {n}건" in captions
+    warnings = "\n".join(item.value for item in app.warning)
+    assert "**분석 참고 (주의):** 불확실성이 크므로 단독 판단보다 보조 참고용" in warnings
+    assert "한계" not in warnings
+    assert "**과거 판정 적중률:" in warnings and "단순 기준('예상 수준' 고정)" in warnings
     sidebar_md = [_shown([item]) for item in app.sidebar.markdown]
     sidebar_text = "\n".join(sidebar_md + [caption.value for caption in app.sidebar.caption])
     assert "첫 사례" not in sidebar_text and "다른 기업 확장 가능" not in sidebar_text
+    assert "서프라이즈" not in sidebar_text and "MAPE" not in sidebar_text and "(함의 수출)" not in sidebar_text
     assert [item.key for item in app.sidebar.selectbox] == ["forecast_quarter"]
     assert [item.key for item in app.sidebar.button] == ["forecast_refresh"]
     idx_glossary = next(i for i, text in enumerate(sidebar_md) if "증권가 예상 평균" in text)
@@ -142,7 +157,11 @@ def test_ap01_current_quarter_screen(tmp_path, monkeypatch):
     assert len(reports) == n
     assert ("확인" in reports.columns) == q4_pending  # 저장소 리포트는 모두 원문 대조 완료면 열 없음
     metrics = {metric.label: metric.value for metric in app.metric}
-    assert metrics["리포트"] == f"{n}건" and metrics["판정 결과"] in {"예상보다 높음", "예상 수준", "예상보다 낮음"}
+    assert metrics["리포트"] == f"{n}건"
+    assert metrics["반영된 수출"] == "2 / 3개월"
+    verdict_metrics = [metric.value for metric in app.metric if metric.label == "증권가 예상 대비"]
+    assert len(verdict_metrics) == 2 and set(verdict_metrics) <= {"예상보다 높음", "예상 수준", "예상보다 낮음"}
+    assert "판정 결과" not in metrics
     keys = [button.key for button in list(app.button) + list(app.sidebar.button)]
     assert "reports_collect_now" not in keys  # 자동 수집 버튼 없음 (수기 정리 방식)
 
@@ -179,17 +198,16 @@ def test_e2e06_announced_verdicts_and_forecastable_quarter_options(tmp_path, mon
     assert len(observed["options"]) == 8
     assert observed["options"][0] == "2026Q4" and observed["options"][-1] == "2025Q1"
     assert not any(quarter.startswith("2024Q") for quarter in observed["options"])
-    # 상단 요약 카드 '증권가 예상 대비'는 화면 판정(괄호 안 내부 판정), 탭 ① '판정 결과'는 화면 판정만
+    # 상단 요약 카드와 탭 ① 모두 괄호 없는 '증권가 예상 대비'로 통일
     assert observed["2026Q3"]["알트 예상 매출"] == "104.4조 원"
-    assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준 (부합)"
-    assert observed["2026Q3"]["판정 결과"] == "예상 수준"
+    assert observed["2026Q3"]["증권가 예상 대비"] == "예상 수준"
+    assert observed["2026Q3"]["반영된 수출"] == "3 / 3개월"
     assert observed["2026Q1"]["알트 예상 매출"] == "41.5조 원"
-    assert observed["2026Q1"]["증권가 예상 대비"] == "예상보다 낮음 (하회)"
-    assert observed["2026Q1"]["판정 결과"] == "예상보다 낮음"
+    assert observed["2026Q1"]["증권가 예상 대비"] == "예상보다 낮음"
     assert observed["2025Q2"]["알트 예상 매출"] == "25.6조 원"
-    assert observed["2025Q2"]["증권가 예상 대비"] == "예상보다 높음 (상회)"
-    assert observed["2025Q2"]["판정 결과"] == "예상보다 높음"
+    assert observed["2025Q2"]["증권가 예상 대비"] == "예상보다 높음"
     assert observed["2026Q4"]["알트 예상 매출"] == "131.7조 원"
+    assert observed["2026Q4"]["반영된 수출"] == "2 / 3개월"
 
 
 def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
@@ -200,7 +218,7 @@ def test_ap03_broken_reports_file_keeps_other_sections(tmp_path, monkeypatch):
     shown = re.sub(r"\\(.)", r"\1", errors)  # 예외 문장은 _md_plain으로 이스케이프되므로 화면에 보이는 글자로 비교한다
     assert "리포트 자료 읽기 실패" in errors and "허용되지 않은 열: 목표주가" in shown
     assert "확인할 곳: data/reports.csv" in shown
-    assert "판정 결과" in {metric.label for metric in app.metric}
+    assert "증권가 예상 대비" in {metric.label for metric in app.metric}
     assert len(_dataframe_with(app, "기준일")) == 16
 
 
@@ -237,7 +255,7 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
         observed["after_bytes"] = exports_path.read_bytes()
         observed["after_metrics"] = {metric.label: metric.value for metric in app.metric}
         observed["errors"] = _shown(app.error)
-        observed["subheaders"] = {header.value for header in app.subheader}
+        observed["markdowns"] = "\n".join(block.value for block in app.markdown)
         observed["tab_labels"] = [str(tab.label) for tab in app.tabs]
         observed["sidebar_buttons"] = [button.key for button in app.sidebar.button]
 
@@ -247,7 +265,8 @@ def test_ap05_missing_required_upload_column_stops_lower_sections(tmp_path, monk
     assert "필수 열 누락: 수출금액 열(expUsdAmt 또는 수출금액) 필요" in observed["errors"]
     assert "export_usd" not in observed["errors"]
     assert observed["after_metrics"]["알트 예상 매출"] == observed["before_metrics"]["알트 예상 매출"] == "131.7조 원"
-    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= observed["subheaders"]
+    assert "#### 증권가 예상 평균과 비교" in observed["markdowns"]
+    assert "#### 증권사 최신 리포트와 알트 예상 비교" in observed["markdowns"]
     assert "⑤ 데이터 업로드" in observed["tab_labels"]
     assert "upload_sample_sidebar" not in observed["sidebar_buttons"]
     assert observed["after_bytes"] == observed["before_bytes"]
@@ -351,7 +370,8 @@ def test_ap07_header_only_upload_shows_warning_and_keeps_app_running(tmp_path, m
     assert not app.exception
     assert "새로 반영된 자료 없음" in "\n".join(item.value for item in app.warning)
     assert "2026년 4분기 매출 예상 불가" in "\n".join(item.value for item in app.warning)
-    assert {"증권가 예상 평균과 비교", "증권사 리포트 종합"} <= {header.value for header in app.subheader}
+    markdowns = "\n".join(block.value for block in app.markdown)
+    assert "#### 증권가 예상 평균과 비교" in markdowns and "#### 증권사 최신 리포트와 알트 예상 비교" in markdowns
     assert "⑤ 데이터 업로드" in [str(tab.label) for tab in app.tabs]
 
     # 2) 데이터 로드 뒤 ⑤ 탭에서 header_only로 교체: 경고 후 저장된 자료로 분석 유지
@@ -408,7 +428,7 @@ def test_ap08_missing_actuals_shows_forecast_error_and_other_sections(tmp_path, 
     infos = "\n".join(item.value for item in app.info)
     assert "매출 예측 결과 없음 → 증권가 예상과 비교 불가" in infos
     assert "매출 예측 결과 없음 → 분기별 집계와 예측 기록은 표시 불가" in infos
-    assert "증권가 예상 평균과 비교" in {header.value for header in app.subheader}
+    assert "#### 증권가 예상 평균과 비교" in "\n".join(block.value for block in app.markdown)
     assert all(str(tmp_path) not in item.value for item in app.error)
 
 
